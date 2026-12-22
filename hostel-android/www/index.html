@@ -1,0 +1,2563 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#e11d48" />
+  <meta name="description" content="Sri Sai Balaji Girls Hostel - Tenant & Rent Management System" />
+  <title>Sri Sai Balaji Girls Hostel Manager</title>
+
+  <script src="./vendor/tailwindcss.js"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'ui-sans-serif', 'system-ui', 'sans-serif'] }
+        }
+      }
+    }
+  </script>
+
+  <script src="./vendor/react.production.min.js"></script>
+  <script src="./vendor/react-dom.production.min.js"></script>
+  <script src="./vendor/babel.min.js"></script>
+  <script src="./vendor/jspdf.umd.min.js"></script>
+  <script src="./vendor/jspdf.plugin.autotable.min.js"></script>
+  <script src="./vendor/xlsx.full.min.js"></script>
+
+  <style>
+    @font-face {
+      font-family: 'Inter';
+      font-style: normal;
+      font-weight: 400 800;
+      font-display: swap;
+      src: url('./vendor/inter-latin.woff2') format('woff2');
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
+    body { font-family: 'Inter', ui-sans-serif, system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
+    button, [role="button"] { touch-action: manipulation; -webkit-user-select: none; user-select: none; cursor: pointer; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    @keyframes fadeInUp { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes fadeInRight { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: translateX(0); } }
+    @keyframes slideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
+    @keyframes scaleIn { from { opacity: 0; transform: scale(0.92); } to { opacity: 1; transform: scale(1); } }
+    @keyframes slideInRight { from { opacity: 0; transform: translateX(60px) scale(0.95); } to { opacity: 1; transform: translateX(0) scale(1); } }
+    @keyframes splashPulse { 0%,100% { opacity: 0.4; } 50% { opacity: 0.6; } }
+    @keyframes splashIn { from { opacity: 0; transform: scale(0.8); } to { opacity: 1; transform: scale(1); } }
+    @keyframes splashTextIn { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .anim-fadeInUp { animation: fadeInUp 0.35s ease-out both; }
+    .anim-fadeInRight { animation: fadeInRight 0.3s ease-out both; }
+    .anim-slideUp { animation: slideUp 0.35s ease-out both; }
+    .anim-scaleIn { animation: scaleIn 0.25s ease-out both; }
+    .anim-slideInRight { animation: slideInRight 0.35s ease-out both; }
+    .anim-spin { animation: spin 1s linear infinite; }
+  </style>
+</head>
+<body class="bg-zinc-50 text-zinc-900 antialiased">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useCallback, useRef } = React;
+    const { jsPDF } = window.jspdf;
+
+    function blobToBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const dataUrl = reader.result;
+          resolve(dataUrl.split(',')[1]);
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function shareOrDownload(blob, filename, mimeType) {
+      // Method 1: Capacitor native plugins (best for Android app)
+      if (window.Capacitor && window.Capacitor.Plugins) {
+        try {
+          const { Filesystem, Share } = window.Capacitor.Plugins;
+          const base64Data = await blobToBase64(blob);
+          const writeResult = await Filesystem.writeFile({
+            path: filename,
+            data: base64Data,
+            directory: 'CACHE',
+          });
+          await Share.share({
+            title: filename,
+            url: writeResult.uri,
+          });
+          return true;
+        } catch (e) {
+          if (e.message && e.message.includes('canceled')) return true;
+          console.error('Capacitor share failed:', e);
+        }
+      }
+      // Method 2: Web Share API with File
+      try {
+        const file = new File([blob], filename, { type: mimeType });
+        if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: filename });
+          return true;
+        }
+      } catch (e) { if (e.name !== 'AbortError') console.warn('Web Share failed:', e); }
+      // Method 3: Anchor download
+      try {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = filename; a.style.display = 'none';
+        document.body.appendChild(a); a.click();
+        setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 500);
+        return true;
+      } catch (e2) { console.warn('Anchor download failed:', e2); }
+      // Method 4: Open in new window
+      try {
+        const url = URL.createObjectURL(blob);
+        window.open(url, '_blank');
+        return true;
+      } catch (e3) { console.error('All methods failed:', e3); return false; }
+    }
+
+    /* ── SVG Icon Component ────────────────────────────────────────── */
+    const ICONS = {
+      'layout-dashboard': '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
+      'users': '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+      'bed': '<path d="M2 4v16"/><path d="M2 8h18a2 2 0 0 1 2 2v10"/><path d="M2 17h20"/><path d="M6 8v9"/>',
+      'plus': '<path d="M5 12h14"/><path d="M12 5v14"/>',
+      'search': '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+      'phone': '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>',
+      'calendar': '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
+      'map-pin': '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>',
+      'credit-card': '<rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" x2="22" y1="10" y2="10"/>',
+      'chevron-right': '<path d="m9 18 6-6-6-6"/>',
+      'arrow-left': '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+      'check-circle': '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+      'alert-circle': '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+      'x': '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+      'edit': '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',
+      'trash': '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
+      'history': '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+      'file-text': '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+      'activity': '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+      'settings': '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+      'heart-pulse': '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/><path d="M3.22 12H9.5l.5-1 2 4.5 2-7 1.5 3.5h5.27"/>',
+      'file-down': '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/>',
+      'download': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+      'message-circle': '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+      'bell-ring': '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M4 2C2.8 3.7 2 5.7 2 8"/><path d="M22 8c0-2.3-.8-4.3-2-6"/>',
+      'user-plus': '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/>',
+      'inbox': '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+      'loader': '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+      'shield': '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+      'upload': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+      'database': '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/>',
+      'lock': '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+      'user-minus': '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="22" x2="16" y1="11" y2="11"/>',
+      'bar-chart': '<line x1="18" x2="18" y1="20" y2="10"/><line x1="12" x2="12" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="14"/>',
+      'clock': '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+      'key': '<path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/>',
+      'save': '<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
+      'refresh-cw': '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+      'zap': '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+      'droplet': '<path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/>',
+      'wrench': '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+      'shopping-bag': '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/>',
+      'briefcase': '<path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><rect width="20" height="14" x="2" y="6" rx="2"/>',
+      'home': '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+      'wifi': '<path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/>',
+      'sparkles': '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/>',
+      'wallet': '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2.5"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+      'trending-up': '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
+      'trending-down': '<polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/>',
+    };
+
+    function Icon({ name, className = "w-5 h-5", ...props }) {
+      return (
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+          fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+          className={className} dangerouslySetInnerHTML={{ __html: ICONS[name] || '' }} {...props} />
+      );
+    }
+
+    /* ── localStorage Database Layer ───────────────────────────────── */
+    const DB = {
+      _get(k) { return JSON.parse(localStorage.getItem('hostel_' + k) || '[]'); },
+      _set(k, d) { localStorage.setItem('hostel_' + k, JSON.stringify(d)); },
+      _nextId(k) {
+        const key = 'hostel_' + k + '_seq';
+        const id = parseInt(localStorage.getItem(key) || '0') + 1;
+        localStorage.setItem(key, id.toString());
+        return id;
+      },
+
+      init() {
+        if (localStorage.getItem('hostel_initialized')) return;
+        const rooms = [];
+        for (let i = 1; i <= 25; i++) rooms.push({ id: i, room_number: i.toString(), capacity: 4 });
+        this._set('rooms', rooms);
+        localStorage.setItem('hostel_rooms_seq', '25');
+        localStorage.setItem('hostel_tenants_seq', '0');
+        localStorage.setItem('hostel_payments_seq', '0');
+        localStorage.setItem('hostel_initialized', 'true');
+      },
+
+      getRooms() {
+        return this._get('rooms').sort((a, b) => {
+          const na = parseInt(a.room_number), nb = parseInt(b.room_number);
+          if (!isNaN(na) && !isNaN(nb)) return na - nb;
+          return a.room_number.localeCompare(b.room_number);
+        });
+      },
+      addRoom(room_number, capacity) {
+        const rooms = this._get('rooms');
+        if (rooms.some(r => r.room_number === room_number)) throw new Error('Room already exists');
+        const id = this._nextId('rooms');
+        rooms.push({ id, room_number, capacity });
+        this._set('rooms', rooms);
+        return id;
+      },
+      updateRoom(id, newCapacity) {
+        const rooms = this._get('rooms');
+        const room = rooms.find(r => r.id === id);
+        if (!room) throw new Error('Room not found');
+        const tenants = this.getTenants().filter(t => t.room_number === room.room_number && t.status === 'active');
+        if (newCapacity < tenants.length)
+          throw new Error(`Cannot reduce below ${tenants.length} beds — ${tenants.length} bed${tenants.length > 1 ? 's are' : ' is'} occupied. Move tenant${tenants.length > 1 ? 's' : ''} first.`);
+        room.capacity = newCapacity;
+        this._set('rooms', rooms);
+      },
+      deleteRoom(id) {
+        const rooms = this._get('rooms');
+        const room = rooms.find(r => r.id === id);
+        if (!room) return;
+        const tenants = this.getTenants();
+        if (tenants.some(t => t.room_number === room.room_number && t.status === 'active'))
+          throw new Error('Cannot delete room with active tenants');
+        this._set('rooms', rooms.filter(r => r.id !== id));
+      },
+
+      getTenants() {
+        return this._get('tenants').sort((a, b) => {
+          const d = parseInt(a.room_number) - parseInt(b.room_number);
+          return d !== 0 ? d : a.bed_number - b.bed_number;
+        });
+      },
+      addTenant(data) {
+        const tenants = this._get('tenants');
+        if (tenants.some(t => t.room_number === data.room_number && t.bed_number === data.bed_number && t.status === 'active'))
+          throw new Error('Bed already occupied');
+        const id = this._nextId('tenants');
+        tenants.push({
+          id, name: data.name, phone: data.phone, emergency_contact: data.emergency_contact || '',
+          joining_date: data.joining_date, address: data.address,
+          id_proof: data.id_proof, room_number: data.room_number, bed_number: data.bed_number,
+          monthly_rent: data.monthly_rent, total_rent: data.total_rent !== undefined ? data.total_rent : data.monthly_rent,
+          paid_rent: 0, status: 'active', notes: data.notes || ''
+        });
+        this._set('tenants', tenants);
+        return id;
+      },
+      updateTenant(id, data) {
+        const tenants = this._get('tenants');
+        if (tenants.some(t => t.room_number === data.room_number && t.bed_number === data.bed_number && t.status === 'active' && t.id !== id))
+          throw new Error('Bed already occupied by another tenant');
+        const idx = tenants.findIndex(t => t.id === id);
+        if (idx === -1) throw new Error('Tenant not found');
+        const keep = { id: tenants[idx].id, paid_rent: tenants[idx].paid_rent, status: tenants[idx].status };
+        tenants[idx] = { ...tenants[idx], ...data, ...keep };
+        this._set('tenants', tenants);
+      },
+      checkoutTenant(id) {
+        const tenants = this._get('tenants');
+        const idx = tenants.findIndex(t => t.id === id);
+        if (idx !== -1) {
+          tenants[idx].status = 'inactive';
+          tenants[idx].checkout_date = new Date().toISOString().split('T')[0];
+          tenants[idx].checkout_room = tenants[idx].room_number;
+          tenants[idx].checkout_bed = tenants[idx].bed_number;
+          tenants[idx].room_number = 'CHECKED_OUT';
+          tenants[idx].bed_number = 0;
+        }
+        this._set('tenants', tenants);
+      },
+      generateRent() {
+        const tenants = this._get('tenants');
+        tenants.forEach(t => { if (t.status === 'active') t.total_rent += t.monthly_rent; });
+        this._set('tenants', tenants);
+      },
+
+      getPayments(tenantId) {
+        return this._get('payments').filter(p => p.tenant_id === tenantId)
+          .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+      },
+      addPayment(tenantId, data) {
+        if (typeof data.amount !== 'number' || isNaN(data.amount) || data.amount <= 0) throw new Error('Invalid amount');
+        if (data.rent_for_month > 0 && data.amount > data.rent_for_month) throw new Error(`Amount cannot exceed rent for this month (₹${data.rent_for_month.toLocaleString()})`);
+        const payments = this._get('payments');
+        const id = this._nextId('payments');
+        payments.push({ id, tenant_id: tenantId, amount: data.amount, date: data.date, method: data.method, notes: data.notes || '', rent_month: data.rent_month || '', rent_for_month: data.rent_for_month || 0 });
+        this._set('payments', payments);
+        const tenants = this._get('tenants');
+        const idx = tenants.findIndex(t => t.id === tenantId);
+        if (idx !== -1) { tenants[idx].paid_rent += data.amount; this._set('tenants', tenants); }
+        return id;
+      },
+      updatePayment(paymentId, data) {
+        if (typeof data.amount !== 'number' || isNaN(data.amount) || data.amount <= 0) throw new Error('Invalid amount');
+        if (data.rent_for_month > 0 && data.amount > data.rent_for_month) throw new Error(`Amount cannot exceed rent for this month (₹${data.rent_for_month.toLocaleString()})`);
+        const payments = this._get('payments');
+        const idx = payments.findIndex(p => p.id === paymentId);
+        if (idx === -1) throw new Error('Payment not found');
+        const diff = data.amount - payments[idx].amount;
+        const tid = payments[idx].tenant_id;
+        payments[idx] = { ...payments[idx], amount: data.amount, date: data.date, method: data.method, notes: data.notes || '', rent_month: data.rent_month || '', rent_for_month: data.rent_for_month || 0 };
+        this._set('payments', payments);
+        const tenants = this._get('tenants');
+        const tIdx = tenants.findIndex(t => t.id === tid);
+        if (tIdx !== -1) { tenants[tIdx].paid_rent += diff; this._set('tenants', tenants); }
+      },
+      deletePayment(paymentId) {
+        const payments = this._get('payments');
+        const idx = payments.findIndex(p => p.id === paymentId);
+        if (idx === -1) throw new Error('Payment not found');
+        const p = payments[idx];
+        payments.splice(idx, 1);
+        this._set('payments', payments);
+        const tenants = this._get('tenants');
+        const tIdx = tenants.findIndex(t => t.id === p.tenant_id);
+        if (tIdx !== -1) { tenants[tIdx].paid_rent -= p.amount; this._set('tenants', tenants); }
+      },
+
+      getAllPayments() { return this._get('payments'); },
+
+      exportAll() {
+        const data = {};
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (key.startsWith('hostel_')) data[key] = localStorage.getItem(key);
+        }
+        return JSON.stringify(data, null, 2);
+      },
+      importAll(jsonStr) {
+        const data = JSON.parse(jsonStr);
+        const keysToRemove = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (key.startsWith('hostel_')) keysToRemove.push(key);
+        }
+        keysToRemove.forEach(k => localStorage.removeItem(k));
+        Object.entries(data).forEach(([k, v]) => localStorage.setItem(k, v));
+      },
+      getBranding() { try { const b = localStorage.getItem('hostel_branding'); return b ? JSON.parse(b) : null; } catch { return null; } },
+      saveBranding(config) { localStorage.setItem('hostel_branding', JSON.stringify(config)); },
+      getPin() { return localStorage.getItem('hostel_pin') || ''; },
+      setPin(pin) { localStorage.setItem('hostel_pin', pin); },
+      removePin() { localStorage.removeItem('hostel_pin'); },
+      getDueDay() { return parseInt(localStorage.getItem('hostel_due_day') || '5'); },
+      setDueDay(day) { localStorage.setItem('hostel_due_day', day.toString()); },
+      getLastRentGenMonth() { return localStorage.getItem('hostel_last_rent_gen') || ''; },
+      setLastRentGenMonth(m) { localStorage.setItem('hostel_last_rent_gen', m); },
+
+      getExpenses(month) {
+        const expenses = this._get('expenses');
+        if (month) return expenses.filter(e => e.date && e.date.startsWith(month));
+        return expenses;
+      },
+      addExpense(data) {
+        const expenses = this._get('expenses');
+        const id = this._nextId('expenses');
+        expenses.push({ id, category: data.category, custom_name: data.custom_name || '', amount: parseFloat(data.amount), date: data.date, notes: data.notes || '' });
+        this._set('expenses', expenses);
+        return id;
+      },
+      updateExpense(id, data) {
+        const expenses = this._get('expenses');
+        const idx = expenses.findIndex(e => e.id === id);
+        if (idx === -1) throw new Error('Expense not found');
+        expenses[idx] = { ...expenses[idx], category: data.category, custom_name: data.custom_name || '', amount: parseFloat(data.amount), date: data.date, notes: data.notes || '' };
+        this._set('expenses', expenses);
+      },
+      deleteExpense(id) {
+        const expenses = this._get('expenses');
+        this._set('expenses', expenses.filter(e => e.id !== id));
+      },
+
+      getStats() {
+        const tenants = this._get('tenants').filter(t => t.status === 'active');
+        const rooms = this._get('rooms');
+        const payments = this._get('payments');
+        const cm = new Date().toISOString().slice(0, 7);
+        return {
+          occupancy: tenants.length,
+          totalBeds: rooms.reduce((s, r) => s + (r.capacity || 0), 0),
+          totalRent: tenants.reduce((s, t) => s + (t.total_rent || 0), 0),
+          paidRent: tenants.reduce((s, t) => s + (t.paid_rent || 0), 0),
+          pendingRent: tenants.reduce((s, t) => s + Math.max(0, (t.total_rent || 0) - (t.paid_rent || 0)), 0),
+          currentMonthCollection: payments.filter(p => p.date && p.date.startsWith(cm)).reduce((s, p) => s + (p.amount || 0), 0)
+        };
+      }
+    };
+    DB.init();
+
+    /* ── Config ────────────────────────────────────────────────────── */
+    const DEFAULT_BRANDING = {
+      name: 'Sri Sai Balaji Girls Hostel', shortName: 'Sri Sai Balaji', subtitle: 'Girls Hostel',
+      address: '123 Premium Street, Knowledge Park, City - 500001',
+      phone: '+91 98765 43210', email: 'contact@srisaibalajihostel.com',
+    };
+
+    /* ── Main App ──────────────────────────────────────────────────── */
+    function App() {
+      const [showSplash, setShowSplash] = useState(true);
+      const [view, _setView] = useState('dashboard');
+      const viewHistory = useRef(['dashboard']);
+      const setView = useCallback((v) => {
+        if (v !== viewHistory.current[viewHistory.current.length - 1]) {
+          viewHistory.current.push(v);
+        }
+        _setView(v);
+      }, []);
+      const goBack = useCallback(() => {
+        if (viewHistory.current.length > 1) {
+          viewHistory.current.pop();
+          const prev = viewHistory.current[viewHistory.current.length - 1];
+          _setView(prev);
+        }
+      }, []);
+      const [tenants, setTenants] = useState([]);
+      const [rooms, setRooms] = useState([]);
+      const [stats, setStats] = useState(null);
+      const [loading, setLoading] = useState(true);
+
+      const [selectedRoom, setSelectedRoom] = useState(null);
+      const [selectedTenant, setSelectedTenant] = useState(null);
+      const [payments, setPayments] = useState([]);
+      const [searchQuery, setSearchQuery] = useState('');
+      const [showPaymentModal, setShowPaymentModal] = useState(false);
+
+      const [formData, setFormData] = useState({
+        name: '', phone: '', emergency_contact: '',
+        joining_date: new Date().toISOString().split('T')[0],
+        address: '', id_proof: '', room_number: '1', bed_number: 1,
+        monthly_rent: 5000, total_rent: 5000, notes: ''
+      });
+
+      const [paymentForm, setPaymentForm] = useState({
+        amount: 0, date: new Date().toISOString().split('T')[0], method: 'cash', notes: '', rent_month: new Date().toISOString().slice(0, 7), rent_for_month: 0
+      });
+      const [editingPaymentId, setEditingPaymentId] = useState(null);
+
+      const [toasts, setToasts] = useState([]);
+      const toastIdRef = useRef(0);
+      const showToast = useCallback((message, type = 'info') => {
+        const id = ++toastIdRef.current;
+        setToasts(prev => [...prev, { id, message, type }]);
+        setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 3500);
+      }, []);
+
+      const [confirmDialog, setConfirmDialog] = useState({ open: false, title: '', message: '', onConfirm: () => {} });
+      const showConfirm = useCallback((title, message, onConfirm) => {
+        setConfirmDialog({ open: true, title, message, onConfirm });
+      }, []);
+      const closeConfirm = useCallback(() => setConfirmDialog(p => ({ ...p, open: false })), []);
+
+      const [submitting, setSubmitting] = useState(false);
+
+      const [hostelConfig, setHostelConfig] = useState(() => DB.getBranding() || DEFAULT_BRANDING);
+      const [pinLocked, setPinLocked] = useState(() => !!DB.getPin());
+      const [pinInput, setPinInput] = useState('');
+      const [pinError, setPinError] = useState('');
+      const [showPinSetup, setShowPinSetup] = useState(false);
+      const [pinSetupInput, setPinSetupInput] = useState('');
+      const [pinSetupFirst, setPinSetupFirst] = useState('');
+      const [pinSetupStep, setPinSetupStep] = useState('enter');
+      const [historyTenant, setHistoryTenant] = useState(null);
+      const [historyPayments, setHistoryPayments] = useState([]);
+      const [brandingForm, setBrandingForm] = useState(() => ({ ...(DB.getBranding() || DEFAULT_BRANDING) }));
+      const [dashMonth, setDashMonth] = useState(new Date().toISOString().slice(0, 7));
+      const [expenseMonth, setExpenseMonth] = useState(new Date().toISOString().slice(0, 7));
+      const [expenseForm, setExpenseForm] = useState({ category: 'Electricity', custom_name: '', amount: '', date: new Date().toISOString().split('T')[0], notes: '' });
+      const [editingExpenseId, setEditingExpenseId] = useState(null);
+      const [showExpenseForm, setShowExpenseForm] = useState(false);
+      const fileInputRef = useRef(null);
+
+      const EXPENSE_CATEGORIES = [
+        { name: 'Electricity', icon: 'zap', color: 'amber' },
+        { name: 'Water', icon: 'droplet', color: 'blue' },
+        { name: 'Maintenance', icon: 'wrench', color: 'zinc' },
+        { name: 'Groceries', icon: 'shopping-bag', color: 'emerald' },
+        { name: 'Staff Salary', icon: 'briefcase', color: 'indigo' },
+        { name: 'Building Rent', icon: 'home', color: 'rose' },
+        { name: 'Internet', icon: 'wifi', color: 'violet' },
+        { name: 'Cleaning', icon: 'sparkles', color: 'cyan' },
+        { name: 'Other', icon: 'wallet', color: 'zinc' },
+      ];
+      const getCategoryMeta = (name) => EXPENSE_CATEGORIES.find(c => c.name === name) || EXPENSE_CATEGORIES[8];
+
+      const [chatMessages, setChatMessages] = useState([]);
+      const [chatInput, setChatInput] = useState('');
+      const chatEndRef = useRef(null);
+
+      const processQuery = (query) => {
+        const q = query.toLowerCase().trim();
+        const allTenants = DB.getTenants();
+        const active = allTenants.filter(t => t.status === 'active');
+        const allRooms = DB.getRooms();
+        const allPayments = DB.getAllPayments();
+        const now = new Date();
+        const cm = now.toISOString().slice(0, 7);
+        const pm = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().slice(0, 7);
+
+        const monthMatch = q.match(/(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s*(\d{4})?/i);
+        let targetMonth = cm;
+        if (monthMatch) {
+          const mNames = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+          const mIdx = mNames.findIndex(m => monthMatch[1].toLowerCase().startsWith(m));
+          const yr = monthMatch[2] || now.getFullYear();
+          if (mIdx >= 0) targetMonth = `${yr}-${String(mIdx + 1).padStart(2, '0')}`;
+        }
+        if (q.includes('last month') || q.includes('previous month')) targetMonth = pm;
+        if (q.includes('this month') || q.includes('current month')) targetMonth = cm;
+
+        const fmtMonth = (k) => { const [y, m] = k.split('-'); const d = new Date(y, m - 1); return d.toLocaleString('default', { month: 'long', year: 'numeric' }); };
+
+        if (q.match(/who.*(not|hasn|haven|didn|unpaid|pending|due|yet).*(paid|pay)/i) || q.match(/(unpaid|pending|defaulter|due).*(tenant|list)/i)) {
+          const monthPayments = allPayments.filter(p => p.rent_month === targetMonth);
+          const unpaid = active.filter(t => {
+            if (t.joining_date && t.joining_date.slice(0, 7) > targetMonth) return false;
+            const paid = monthPayments.filter(p => p.tenant_id === t.id).reduce((s, p) => s + p.amount, 0);
+            return paid < t.monthly_rent;
+          });
+          if (unpaid.length === 0) return `All tenants have paid for ${fmtMonth(targetMonth)}! 🎉`;
+          return `${unpaid.length} tenant${unpaid.length > 1 ? 's' : ''} haven't fully paid for ${fmtMonth(targetMonth)}:\n\n${unpaid.map(t => {
+            const paid = monthPayments.filter(p => p.tenant_id === t.id).reduce((s, p) => s + p.amount, 0);
+            return `• ${t.name} (R${t.room_number}-B${t.bed_number}) — Paid ₹${paid.toLocaleString()} / ₹${t.monthly_rent.toLocaleString()}`;
+          }).join('\n')}`;
+        }
+
+        if (q.match(/(who|list).*(paid|cleared)/i) && !q.match(/not|hasn|haven|unpaid|pending/i)) {
+          const monthPayments = allPayments.filter(p => p.rent_month === targetMonth);
+          const paid = active.filter(t => {
+            if (t.joining_date && t.joining_date.slice(0, 7) > targetMonth) return false;
+            const p = monthPayments.filter(p => p.tenant_id === t.id).reduce((s, p) => s + p.amount, 0);
+            return p >= t.monthly_rent;
+          });
+          if (paid.length === 0) return `No tenants have fully paid for ${fmtMonth(targetMonth)} yet.`;
+          return `${paid.length} tenant${paid.length > 1 ? 's' : ''} fully paid for ${fmtMonth(targetMonth)}:\n\n${paid.map(t => `• ${t.name} (R${t.room_number}-B${t.bed_number})`).join('\n')}`;
+        }
+
+        const tenantNameMatch = active.find(t => q.includes(t.name.toLowerCase()));
+        if (tenantNameMatch && q.match(/how much|paid|payment|balance|due|pending|history/i)) {
+          const tp = allPayments.filter(p => p.tenant_id === tenantNameMatch.id);
+          const totalPaid = tp.reduce((s, p) => s + p.amount, 0);
+          const pending = tenantNameMatch.total_rent - tenantNameMatch.paid_rent;
+          const recent = tp.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
+          let resp = `${tenantNameMatch.name} — Room ${tenantNameMatch.room_number}, Bed ${tenantNameMatch.bed_number}\n`;
+          resp += `Monthly Rent: ₹${tenantNameMatch.monthly_rent.toLocaleString()}\n`;
+          resp += `Total Paid: ₹${totalPaid.toLocaleString()} | Pending: ₹${Math.max(0, pending).toLocaleString()}\n`;
+          if (recent.length > 0) {
+            resp += `\nRecent payments:\n${recent.map(p => `• ₹${p.amount.toLocaleString()} on ${p.date} (${p.rent_month ? fmtMonth(p.rent_month) : 'N/A'})`).join('\n')}`;
+          }
+          return resp;
+        }
+
+        if (q.match(/(total|how much).*(collect|receiv|revenue|income)/i)) {
+          const monthPay = allPayments.filter(p => p.rent_month === targetMonth);
+          const total = monthPay.reduce((s, p) => s + p.amount, 0);
+          return `Total collection for ${fmtMonth(targetMonth)}: ₹${total.toLocaleString()}`;
+        }
+
+        if (q.match(/(empty|vacant|available|free).*(room|bed)/i) || q.match(/(room|bed).*(empty|vacant|available|free)/i)) {
+          const vacancies = [];
+          allRooms.forEach(r => {
+            const occ = active.filter(t => t.room_number.toString() === r.room_number.toString()).length;
+            const free = r.capacity - occ;
+            if (free > 0) vacancies.push({ room: r.room_number, free, total: r.capacity });
+          });
+          if (vacancies.length === 0) return 'All rooms are fully occupied! No vacant beds available.';
+          const totalFree = vacancies.reduce((s, v) => s + v.free, 0);
+          return `${totalFree} vacant bed${totalFree > 1 ? 's' : ''} across ${vacancies.length} room${vacancies.length > 1 ? 's' : ''}:\n\n${vacancies.map(v => `• Room ${v.room} — ${v.free} of ${v.total} beds free`).join('\n')}`;
+        }
+
+        if (q.match(/how many.*(tenant|girl|resident|person|people|occupant)/i) || q.match(/(total|count).*(tenant|occupant)/i)) {
+          return `Currently ${active.length} active tenant${active.length !== 1 ? 's' : ''} across ${allRooms.length} rooms.`;
+        }
+
+        if (q.match(/how many.*(room|bed)/i) && q.match(/room/i)) {
+          const roomMatch = q.match(/room\s*(\d+)/i);
+          if (roomMatch) {
+            const rn = roomMatch[1];
+            const occ = active.filter(t => t.room_number.toString() === rn).length;
+            const room = allRooms.find(r => r.room_number.toString() === rn);
+            if (!room) return `Room ${rn} doesn't exist.`;
+            return `Room ${rn}: ${occ} tenant${occ !== 1 ? 's' : ''} / ${room.capacity} beds (${room.capacity - occ} free)`;
+          }
+          const totalBeds = allRooms.reduce((s, r) => s + r.capacity, 0);
+          return `${allRooms.length} rooms with ${totalBeds} total beds. ${active.length} occupied, ${totalBeds - active.length} vacant.`;
+        }
+
+        if (q.match(/(expense|spent|cost|expenditure)/i)) {
+          const expenses = DB.getExpenses(targetMonth);
+          const total = expenses.reduce((s, e) => s + e.amount, 0);
+          if (expenses.length === 0) return `No expenses recorded for ${fmtMonth(targetMonth)}.`;
+          const byCategory = {};
+          expenses.forEach(e => {
+            const key = e.category === 'Other' && e.custom_name ? e.custom_name : e.category;
+            byCategory[key] = (byCategory[key] || 0) + e.amount;
+          });
+          const catMatch = q.match(/(electricity|water|maintenance|groceries|salary|rent|internet|cleaning)/i);
+          if (catMatch) {
+            const cat = catMatch[1].charAt(0).toUpperCase() + catMatch[1].slice(1).toLowerCase();
+            const catExp = expenses.filter(e => e.category.toLowerCase() === catMatch[1].toLowerCase());
+            const catTotal = catExp.reduce((s, e) => s + e.amount, 0);
+            return `${cat} expenses for ${fmtMonth(targetMonth)}: ₹${catTotal.toLocaleString()} (${catExp.length} entries)`;
+          }
+          return `Total expenses for ${fmtMonth(targetMonth)}: ₹${total.toLocaleString()}\n\nBreakdown:\n${Object.entries(byCategory).sort((a, b) => b[1] - a[1]).map(([k, v]) => `• ${k}: ₹${v.toLocaleString()}`).join('\n')}`;
+        }
+
+        if (q.match(/profit|loss|earning|margin/i)) {
+          const monthPay = allPayments.filter(p => p.rent_month === targetMonth);
+          const revenue = monthPay.reduce((s, p) => s + p.amount, 0);
+          const expenses = DB.getExpenses(targetMonth).reduce((s, e) => s + e.amount, 0);
+          const profit = revenue - expenses;
+          return `${fmtMonth(targetMonth)} Summary:\nRevenue: ₹${revenue.toLocaleString()}\nExpenses: ₹${expenses.toLocaleString()}\n${profit >= 0 ? 'Profit' : 'Loss'}: ₹${Math.abs(profit).toLocaleString()}`;
+        }
+
+        if (q.match(/(total|pending|due).*(rent|amount)/i)) {
+          const totalPending = active.reduce((s, t) => s + Math.max(0, t.total_rent - t.paid_rent), 0);
+          return `Total pending rent: ₹${totalPending.toLocaleString()} across ${active.filter(t => t.total_rent - t.paid_rent > 0).length} tenant${active.filter(t => t.total_rent - t.paid_rent > 0).length !== 1 ? 's' : ''}.`;
+        }
+
+        if (q.match(/occupancy|capacity|full|utilization/i)) {
+          const totalBeds = allRooms.reduce((s, r) => s + r.capacity, 0);
+          const pct = totalBeds > 0 ? Math.round((active.length / totalBeds) * 100) : 0;
+          return `Occupancy: ${active.length}/${totalBeds} beds (${pct}%)\nFull rooms: ${allRooms.filter(r => active.filter(t => t.room_number.toString() === r.room_number.toString()).length >= r.capacity).length}/${allRooms.length}`;
+        }
+
+        return "I can help you with:\n\n• \"Who hasn't paid for March?\"\n• \"How much did [name] pay?\"\n• \"Total collection for Feb?\"\n• \"Which rooms have empty beds?\"\n• \"How many tenants?\"\n• \"Total expenses for March?\"\n• \"Electricity expenses this month?\"\n• \"Monthly profit?\"\n• \"Total pending rent?\"\n• \"Occupancy rate?\"\n\nTry asking one of these!";
+      };
+
+      useEffect(() => {
+        if (chatEndRef.current) chatEndRef.current.scrollIntoView({ behavior: 'smooth' });
+      }, [chatMessages]);
+
+      const getSuggestions = (query) => {
+        const q = query.toLowerCase();
+        if (q.match(/paid|pending|due|collection/)) return ["Who hasn't paid this month?", "Total pending rent?", "Monthly profit?"];
+        if (q.match(/room|bed|vacant|empty/)) return ["How many tenants?", "Occupancy rate?", "Total pending rent?"];
+        if (q.match(/expense|spent|cost|electricity|water/)) return ["Monthly profit?", "Total expenses this month?", "Total collection this month?"];
+        if (q.match(/profit|loss|revenue/)) return ["Total expenses this month?", "Who hasn't paid?", "Occupancy rate?"];
+        if (q.match(/tenant|occupancy|how many/)) return ["Empty beds available?", "Total pending rent?", "Monthly profit?"];
+        return ["Who hasn't paid?", "Empty beds?", "Monthly profit?"];
+      };
+
+      const handleChatSend = (overrideMsg) => {
+        const msg = (overrideMsg || chatInput).trim();
+        if (!msg) return;
+        setChatMessages(prev => [...prev, { role: 'user', text: msg }]);
+        setChatInput('');
+        setTimeout(() => {
+          const reply = processQuery(msg);
+          const suggestions = getSuggestions(msg);
+          setChatMessages(prev => [...prev, { role: 'assistant', text: reply, suggestions }]);
+        }, 300);
+      };
+
+      const HOSTEL_CONFIG = hostelConfig;
+
+      const formatMonth = (val) => {
+        if (!val) return '';
+        const [year, month] = val.split('-');
+        return new Date(parseInt(year), parseInt(month) - 1).toLocaleString('default', { month: 'short', year: 'numeric' });
+      };
+
+      const [roomForm, setRoomForm] = useState({ room_number: '', capacity: 4 });
+
+      const fetchData = () => {
+        setTenants(DB.getTenants());
+        setStats(DB.getStats());
+        setRooms(DB.getRooms());
+        setLoading(false);
+      };
+
+      const fetchPayments = (tenantId) => setPayments(DB.getPayments(tenantId));
+
+      useEffect(() => {
+        const currentMonth = new Date().toISOString().slice(0, 7);
+        if (DB.getLastRentGenMonth() !== currentMonth) {
+          DB.generateRent();
+          DB.setLastRentGenMonth(currentMonth);
+        }
+        fetchData();
+        const timer = setTimeout(() => setShowSplash(false), 2500);
+
+        let backCleanup = null;
+        if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App) {
+          const capApp = window.Capacitor.Plugins.App;
+          const listener = capApp.addListener('backButton', () => {
+            if (viewHistory.current.length > 1) {
+              goBack();
+            }
+          });
+          backCleanup = () => listener.then ? listener.then(l => l.remove()) : listener.remove();
+        } else {
+          window.history.pushState({ page: 'init' }, '');
+          const handler = (ev) => {
+            ev.preventDefault();
+            if (viewHistory.current.length > 1) {
+              goBack();
+              window.history.pushState({ page: 'back' }, '');
+            } else {
+              window.history.pushState({ page: 'stay' }, '');
+            }
+          };
+          window.addEventListener('popstate', handler);
+          backCleanup = () => window.removeEventListener('popstate', handler);
+        }
+
+        return () => {
+          clearTimeout(timer);
+          if (backCleanup) backCleanup();
+        };
+      }, []);
+
+      const handleAddTenant = (e) => {
+        e.preventDefault();
+        if (submitting) return;
+        setSubmitting(true);
+        try {
+          if (formData.id) {
+            DB.updateTenant(formData.id, formData);
+            fetchData();
+            setSelectedTenant(DB.getTenants().find(t => t.id === formData.id));
+            setView('tenant_details');
+            showToast('Tenant updated successfully', 'success');
+          } else {
+            DB.addTenant(formData);
+            fetchData();
+            setView('dashboard');
+            showToast('Tenant registered successfully', 'success');
+          }
+          resetTenantForm();
+        } catch (err) {
+          showToast(err.message || 'Failed to save tenant', 'error');
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      const getFirstAvailableBed = (roomNum, excludeId) => {
+        const room = DB.getRooms().find(r => r.room_number.toString() === roomNum?.toString());
+        const cap = room ? room.capacity : 4;
+        const occupied = DB.getTenants()
+          .filter(t => t.room_number.toString() === roomNum?.toString() && t.status === 'active' && t.id !== excludeId)
+          .map(t => t.bed_number);
+        const available = Array.from({ length: cap }, (_, i) => i + 1).filter(b => !occupied.includes(b));
+        return available[0] || 1;
+      };
+
+      const resetTenantForm = () => {
+        const r = DB.getRooms();
+        const roomNum = r[0]?.room_number || '1';
+        setFormData({
+          name: '', phone: '', emergency_contact: '',
+          joining_date: new Date().toISOString().split('T')[0],
+          address: '', id_proof: '', room_number: roomNum, bed_number: getFirstAvailableBed(roomNum),
+          monthly_rent: 5000, total_rent: 5000, notes: ''
+        });
+      };
+
+      const generateMonthlyRent = () => {
+        showConfirm('Generate Monthly Rent', 'This will add the monthly rent to the pending balance of ALL active tenants. Proceed?', () => {
+          try { DB.generateRent(); fetchData(); showToast('Monthly rent generated successfully!', 'success'); }
+          catch (e) { showToast('Error generating rent', 'error'); }
+        });
+      };
+
+      const sendWhatsApp = (tenant) => {
+        const pending = tenant.total_rent - tenant.paid_rent;
+        const text = `Hi ${tenant.name}, this is a gentle reminder from ${HOSTEL_CONFIG.name}. Your rent balance of Rs. ${pending} is currently pending. Please clear it at your earliest convenience. Thank you!`;
+        window.open(`https://wa.me/91${tenant.phone}?text=${encodeURIComponent(text)}`, '_blank');
+      };
+
+      const downloadReceipt = (tenant, payment) => {
+        const doc = new jsPDF();
+        const pw = doc.internal.pageSize.width;
+        const rentForRow = payment.rent_for_month > 0 ? payment.rent_for_month : tenant.monthly_rent;
+
+        doc.setFillColor(225, 29, 72);
+        doc.rect(0, 0, pw, 46, 'F');
+        doc.setDrawColor(251, 113, 133);
+        doc.setLineWidth(0.35);
+        doc.line(14, 45, pw - 14, 45);
+
+        doc.setTextColor(255, 255, 255);
+        doc.setFontSize(22); doc.setFont("helvetica", "bold");
+        doc.text(HOSTEL_CONFIG.name.toUpperCase(), 14, 19);
+        doc.setFontSize(8); doc.setFont("helvetica", "normal");
+        doc.text('Rent payment receipt', pw - 14, 19, { align: 'right' });
+        doc.setFontSize(9);
+        doc.text(HOSTEL_CONFIG.address, 14, 28);
+        doc.text(`Phone: ${HOSTEL_CONFIG.phone} | Email: ${HOSTEL_CONFIG.email}`, 14, 34);
+        doc.setFontSize(18); doc.setFont("helvetica", "bold");
+        doc.text("RECEIPT", pw - 14, 30, { align: "right" });
+
+        doc.setTextColor(24, 24, 27);
+        doc.setFontSize(9); doc.setFont("helvetica", "bold");
+        doc.text("Receipt No:", pw - 52, 58);
+        doc.setFont("helvetica", "normal");
+        doc.text(`REC-${payment.id.toString().padStart(4, '0')}`, pw - 14, 58, { align: "right" });
+        doc.setFont("helvetica", "bold"); doc.text("Payment date:", pw - 52, 65);
+        doc.setFont("helvetica", "normal"); doc.text(payment.date, pw - 14, 65, { align: "right" });
+        doc.setFont("helvetica", "bold"); doc.text("Rent period:", pw - 52, 72);
+        doc.setFont("helvetica", "normal");
+        doc.text(payment.rent_month ? formatMonth(payment.rent_month) : '—', pw - 14, 72, { align: "right" });
+
+        doc.setFontSize(11); doc.setFont("helvetica", "bold");
+        doc.setTextColor(225, 29, 72); doc.text("Billed To:", 14, 58);
+        doc.setTextColor(24, 24, 27); doc.setFontSize(12); doc.text(tenant.name, 14, 66);
+        doc.setFontSize(9); doc.setFont("helvetica", "normal"); doc.setTextColor(113, 113, 122);
+        doc.text(`Tenant ID: T-${tenant.id.toString().padStart(4, '0')}`, 14, 72);
+        doc.text(`Room ${tenant.room_number}, Bed ${tenant.bed_number}`, 14, 78);
+        doc.text(`Phone: ${tenant.phone}`, 14, 84);
+
+        const totalDue = Math.max(0, tenant.total_rent - tenant.paid_rent);
+        const isFullyPaid = totalDue <= 0;
+
+        let nextDueDateStr = "N/A";
+        if (payment.rent_month) {
+          const [yr, mo] = payment.rent_month.split('-');
+          let nm = parseInt(mo, 10) + 1, ny = parseInt(yr, 10);
+          if (nm > 12) { nm = 1; ny++; }
+          const dueDay = DB.getDueDay();
+          const ord = (n) => {
+            const j = n % 10, k = n % 100;
+            if (k >= 11 && k <= 13) return `${n}th`;
+            if (j === 1) return `${n}st`; if (j === 2) return `${n}nd`; if (j === 3) return `${n}rd`;
+            return `${n}th`;
+          };
+          nextDueDateStr = `${ord(dueDay)} ${new Date(ny, nm - 1).toLocaleString('default', { month: 'short', year: 'numeric' })}`;
+        }
+
+        const tableStartY = 94;
+        doc.autoTable({
+          startY: tableStartY,
+          head: [['Description', 'Monthly rent', 'Amount paid', 'Balance due', 'Status']],
+          body: [
+            [`Rent — ${payment.rent_month ? formatMonth(payment.rent_month) : 'current period'}`,
+             `Rs. ${rentForRow.toLocaleString()}`, `Rs. ${payment.amount.toLocaleString()}`,
+             `Rs. ${totalDue.toLocaleString()}`, isFullyPaid ? 'Paid' : 'Due'],
+            ...(payment.notes ? [[`Note: ${payment.notes}`, '', '', '', '']] : [])
+          ],
+          theme: 'grid',
+          headStyles: { fillColor: [225, 29, 72], textColor: 255, fontStyle: 'bold' },
+          styles: { fontSize: 9, cellPadding: 5 },
+          columnStyles: {
+            0: { cellWidth: 'auto' }, 1: { cellWidth: 30, halign: 'right' },
+            2: { cellWidth: 30, halign: 'right', fontStyle: 'bold' },
+            3: { cellWidth: 28, halign: 'right' },
+            4: { cellWidth: 24, halign: 'center', fontStyle: 'bold', textColor: isFullyPaid ? [16, 185, 129] : [225, 29, 72] }
+          },
+        });
+
+        const finalY = doc.lastAutoTable && doc.lastAutoTable.finalY ? doc.lastAutoTable.finalY : tableStartY + 40;
+
+        doc.setFontSize(9); doc.setTextColor(113, 113, 122); doc.setFont("helvetica", "normal");
+        doc.text(`Next rent due: ${nextDueDateStr}`, 14, finalY + 12);
+        doc.text(`Payment method: ${String(payment.method || 'cash').toUpperCase()}`, 14, finalY + 18);
+
+        doc.setFillColor(250, 250, 250); doc.setDrawColor(228, 228, 231);
+        doc.rect(pw - 82, finalY + 8, 68, 22, 'FD');
+        doc.setFontSize(10); doc.setTextColor(113, 113, 122); doc.setFont("helvetica", "bold");
+        doc.text("Amount received:", pw - 77, finalY + 18);
+        doc.setFontSize(14); doc.setTextColor(16, 185, 129);
+        doc.text(`Rs. ${payment.amount.toLocaleString()}`, pw - 16, finalY + 21, { align: "right" });
+
+        if (isFullyPaid) {
+          doc.setFontSize(56);
+          if (typeof doc.GState !== 'undefined') {
+            doc.setGState(new doc.GState({ opacity: 0.12 }));
+            doc.setTextColor(16, 185, 129);
+          } else {
+            doc.setTextColor(230, 250, 240);
+          }
+          doc.setFont("helvetica", "bold");
+          doc.text("PAID", pw / 2, finalY + 58, { align: "center", angle: -18 });
+          if (typeof doc.GState !== 'undefined') doc.setGState(new doc.GState({ opacity: 1 }));
+        }
+
+        doc.setFont("times", "italic"); doc.setFontSize(15); doc.setTextColor(24, 24, 27);
+        doc.text(HOSTEL_CONFIG.shortName + ' Hostel', pw - 14, finalY + 52, { align: "right" });
+        doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(113, 113, 122);
+        doc.text("Authorized signatory", pw - 14, finalY + 58, { align: "right" });
+
+        doc.setFontSize(7); doc.setTextColor(161, 161, 170); doc.setFont("helvetica", "normal");
+        doc.text(`Generated on ${new Date().toLocaleString()}`, pw / 2, 272, { align: "center" });
+        doc.setFont("helvetica", "italic");
+        doc.text("This is a computer-generated receipt and does not require a physical signature.", pw / 2, 278, { align: "center" });
+        doc.setFont("helvetica", "normal");
+        doc.text(`Thank you for choosing ${HOSTEL_CONFIG.name}!`, pw / 2, 284, { align: "center" });
+        const pdfBlob = doc.output('blob');
+        shareOrDownload(pdfBlob, `Receipt_${tenant.name.replace(/\s+/g, '_')}_${payment.date}.pdf`, 'application/pdf');
+      };
+
+      const exportMonthlyExpensesPDF = (monthKey) => {
+        const expenses = DB.getExpenses(monthKey).sort((a, b) => a.date.localeCompare(b.date));
+        const doc = new jsPDF();
+        const pw = doc.internal.pageSize.width;
+        const monthLabel = formatMonth(monthKey);
+
+        doc.setFillColor(225, 29, 72);
+        doc.rect(0, 0, pw, 42, 'F');
+        doc.setDrawColor(251, 113, 133);
+        doc.setLineWidth(0.35);
+        doc.line(14, 41, pw - 14, 41);
+
+        doc.setTextColor(255, 255, 255);
+        doc.setFontSize(18); doc.setFont("helvetica", "bold");
+        doc.text(HOSTEL_CONFIG.name.toUpperCase(), 14, 17);
+        doc.setFontSize(8); doc.setFont("helvetica", "normal");
+        doc.text(HOSTEL_CONFIG.address, 14, 24);
+        doc.text(`Phone: ${HOSTEL_CONFIG.phone} | Email: ${HOSTEL_CONFIG.email}`, 14, 30);
+        doc.setFontSize(13); doc.setFont("helvetica", "bold");
+        doc.text('MONTHLY EXPENSES', pw - 14, 16, { align: 'right' });
+        doc.setFontSize(10); doc.setFont("helvetica", "normal");
+        doc.text(monthLabel, pw - 14, 24, { align: 'right' });
+
+        doc.setTextColor(24, 24, 27);
+        let y = 50;
+
+        if (expenses.length === 0) {
+          doc.setFontSize(11); doc.setTextColor(113, 113, 122);
+          doc.text(`No expense entries for ${monthLabel}.`, 14, y);
+          doc.setFontSize(7); doc.setTextColor(161, 161, 170);
+          doc.text(`Generated on ${new Date().toLocaleString()}`, pw / 2, 285, { align: 'center' });
+          const emptyBlob = doc.output('blob');
+          shareOrDownload(emptyBlob, `Expenses_${monthKey}.pdf`, 'application/pdf');
+          return;
+        }
+
+        const total = expenses.reduce((s, e) => s + e.amount, 0);
+        const byCategory = {};
+        expenses.forEach(e => {
+          const key = e.category === 'Other' && e.custom_name ? e.custom_name : e.category;
+          byCategory[key] = (byCategory[key] || 0) + e.amount;
+        });
+        const catRows = Object.entries(byCategory).sort((a, b) => b[1] - a[1]);
+
+        doc.autoTable({
+          startY: y,
+          head: [['Date', 'Category', 'Amount (Rs.)', 'Notes']],
+          body: expenses.map(e => {
+            const label = e.category === 'Other' && e.custom_name ? `Other — ${e.custom_name}` : e.category;
+            const note = (e.notes || '').length > 42 ? (e.notes || '').slice(0, 40) + '…' : (e.notes || '—');
+            return [e.date, label, e.amount.toLocaleString(), note];
+          }),
+          foot: [['', 'Total', total.toLocaleString(), `${expenses.length} line(s)`]],
+          theme: 'grid',
+          headStyles: { fillColor: [225, 29, 72], textColor: 255, fontStyle: 'bold' },
+          footStyles: { fillColor: [250, 250, 250], textColor: [24, 24, 27], fontStyle: 'bold' },
+          styles: { fontSize: 9, cellPadding: 4 },
+          columnStyles: {
+            0: { cellWidth: 26 },
+            1: { cellWidth: 'auto' },
+            2: { cellWidth: 32, halign: 'right', fontStyle: 'bold' },
+            3: { cellWidth: 48 }
+          },
+        });
+
+        y = doc.lastAutoTable.finalY + 10;
+        if (y > 220) {
+          doc.addPage();
+          y = 20;
+        }
+
+        doc.setFontSize(11); doc.setFont("helvetica", "bold"); doc.setTextColor(225, 29, 72);
+        doc.text('By category', 14, y);
+        y += 4;
+
+        doc.autoTable({
+          startY: y,
+          head: [['Category', 'Amount (Rs.)', 'Share']],
+          body: catRows.map(([cat, amt]) => [
+            cat,
+            amt.toLocaleString(),
+            total > 0 ? `${((amt / total) * 100).toFixed(1)}%` : '0%'
+          ]),
+          theme: 'striped',
+          headStyles: { fillColor: [244, 244, 245], textColor: [39, 39, 42], fontStyle: 'bold' },
+          styles: { fontSize: 9, cellPadding: 4 },
+          columnStyles: {
+            0: { cellWidth: 'auto' },
+            1: { cellWidth: 36, halign: 'right', fontStyle: 'bold' },
+            2: { cellWidth: 24, halign: 'right' }
+          },
+        });
+
+        y = doc.lastAutoTable.finalY + 8;
+        doc.setFontSize(9); doc.setFont("helvetica", "bold"); doc.setTextColor(24, 24, 27);
+        doc.text(`Grand total for ${monthLabel}: Rs. ${total.toLocaleString()}`, 14, y);
+
+        doc.setFontSize(7); doc.setFont("helvetica", "normal"); doc.setTextColor(161, 161, 170);
+        doc.text(`Generated on ${new Date().toLocaleString()}`, pw / 2, 288, { align: 'center' });
+
+        const pdfBlob = doc.output('blob');
+        shareOrDownload(pdfBlob, `Expenses_${monthKey}.pdf`, 'application/pdf');
+      };
+
+      const handlePaymentSubmit = (e) => {
+        e.preventDefault();
+        if (paymentForm.amount <= 0) { showToast('Enter a valid amount', 'error'); return; }
+        const rentLimit = paymentForm.rent_for_month > 0 ? paymentForm.rent_for_month : selectedTenant.monthly_rent;
+        if (paymentForm.rent_month && rentLimit > 0) {
+          const existingPayments = DB.getPayments(selectedTenant.id).filter(p => p.rent_month === paymentForm.rent_month && p.id !== editingPaymentId);
+          const alreadyPaid = existingPayments.reduce((s, p) => s + p.amount, 0);
+          const remaining = rentLimit - alreadyPaid;
+          if (remaining <= 0) { showToast(`Rent for ${formatMonth(paymentForm.rent_month)} is already fully paid`, 'error'); return; }
+          if (paymentForm.amount > remaining) { showToast(`Only ₹${remaining.toLocaleString()} remaining for ${formatMonth(paymentForm.rent_month)} (₹${alreadyPaid.toLocaleString()} already paid)`, 'error'); return; }
+        }
+        if (submitting) return;
+        setSubmitting(true);
+        try {
+          if (editingPaymentId) {
+            DB.updatePayment(editingPaymentId, paymentForm);
+            showToast('Payment updated', 'success');
+          } else {
+            DB.addPayment(selectedTenant.id, paymentForm);
+            showToast('Payment recorded', 'success');
+          }
+          fetchData();
+          fetchPayments(selectedTenant.id);
+          setShowPaymentModal(false);
+          setEditingPaymentId(null);
+          setPaymentForm({ amount: 0, date: new Date().toISOString().split('T')[0], method: 'cash', notes: '', rent_month: new Date().toISOString().slice(0, 7), rent_for_month: 0 });
+          setSelectedTenant(DB.getTenants().find(t => t.id === selectedTenant.id));
+        } catch (err) {
+          showToast(err.message || 'Payment failed', 'error');
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      const handleEditPayment = (payment) => {
+        setEditingPaymentId(payment.id);
+        setPaymentForm({ amount: payment.amount, date: payment.date, method: payment.method, notes: payment.notes || '', rent_month: payment.rent_month || new Date().toISOString().slice(0, 7), rent_for_month: payment.rent_for_month || selectedTenant.monthly_rent });
+        setShowPaymentModal(true);
+      };
+
+      const handleDeletePayment = (paymentId) => {
+        showConfirm('Delete Payment', "Are you sure you want to delete this payment? This will adjust the tenant's balance.", () => {
+          try {
+            DB.deletePayment(paymentId);
+            fetchData(); fetchPayments(selectedTenant.id);
+            setSelectedTenant(DB.getTenants().find(t => t.id === selectedTenant.id));
+            showToast('Payment deleted', 'success');
+          } catch (err) { showToast(err.message || 'Delete failed', 'error'); }
+        });
+      };
+
+      const handleCheckout = (id) => {
+        showConfirm('Checkout Tenant', 'Are you sure you want to checkout this tenant? They will be removed from the room.', () => {
+          try { DB.checkoutTenant(id); fetchData(); setView('tenants'); showToast('Tenant checked out', 'success'); }
+          catch (e) { showToast('Error checking out tenant', 'error'); }
+        });
+      };
+
+      const handleAddRoom = (e) => {
+        e.preventDefault();
+        if (submitting) return;
+        setSubmitting(true);
+        try { DB.addRoom(roomForm.room_number, roomForm.capacity); fetchData(); setRoomForm({ room_number: '', capacity: 4 }); showToast('Room added successfully', 'success'); }
+        catch (err) { showToast(err.message || 'Failed to add room', 'error'); }
+        finally { setSubmitting(false); }
+      };
+
+      const handleDeleteRoom = (id) => {
+        showConfirm('Delete Room', 'Are you sure you want to delete this room? This cannot be undone.', () => {
+          try { DB.deleteRoom(id); fetchData(); showToast('Room deleted', 'success'); }
+          catch (err) { showToast(err.message || 'Error deleting room', 'error'); }
+        });
+      };
+
+      const handlePinSubmit = (digit) => {
+        if (pinInput.length >= 4) return;
+        const next = pinInput + digit;
+        setPinInput(next);
+        setPinError('');
+        if (next.length === 4) {
+          if (next === DB.getPin().trim()) {
+            setPinLocked(false);
+            setPinInput('');
+          } else {
+            setPinError('Incorrect PIN');
+            setTimeout(() => { setPinInput(''); setPinError(''); }, 1200);
+          }
+        }
+      };
+
+      /* ── PIN Lock Screen ───────────────── */
+      if (pinLocked) {
+        return (
+          <div className="min-h-screen bg-zinc-900 flex flex-col items-center justify-center font-sans p-6">
+            <div className="text-center mb-8">
+              <div className="bg-rose-600/20 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-4"><Icon name="lock" className="w-10 h-10 text-rose-400" /></div>
+              <h1 className="text-2xl font-bold text-white mb-1">{hostelConfig.shortName}</h1>
+              <p className="text-zinc-400 text-sm">Enter 4-digit PIN to unlock</p>
+            </div>
+            <div className="flex gap-3 mb-8">
+              {[0,1,2,3].map(i => (
+                <div key={i} className={`w-4 h-4 rounded-full border-2 transition-all ${i < pinInput.length ? 'bg-rose-500 border-rose-500 scale-110' : 'border-zinc-600'} ${pinError ? 'border-rose-500 bg-rose-500/30' : ''}`} />
+              ))}
+            </div>
+            {pinError && <p className="text-rose-400 text-sm font-medium mb-4">{pinError}</p>}
+            <div className="grid grid-cols-3 gap-3 w-64">
+              {[1,2,3,4,5,6,7,8,9,'',0,'del'].map((d, i) => (
+                d === '' ? <div key={i} /> :
+                d === 'del' ? (
+                  <button key={i} type="button" onPointerDown={(e) => { e.preventDefault(); setPinInput(p => p.slice(0, -1)); setPinError(''); }} className="aspect-square rounded-2xl bg-zinc-800 text-zinc-400 flex items-center justify-center text-lg font-bold active:bg-zinc-700 transition-colors select-none">
+                    <Icon name="arrow-left" className="w-5 h-5" />
+                  </button>
+                ) : (
+                  <button key={i} type="button" onPointerDown={(e) => { e.preventDefault(); handlePinSubmit(d.toString()); }} className="aspect-square rounded-2xl bg-zinc-800 text-white flex items-center justify-center text-2xl font-bold active:bg-rose-600 transition-colors select-none">
+                    {d}
+                  </button>
+                )
+              ))}
+            </div>
+          </div>
+        );
+      }
+
+      /* ── Splash Screen ─────────────────── */
+      if (showSplash) {
+        return (
+          <div className="min-h-screen bg-zinc-900 flex flex-col items-center justify-center relative overflow-hidden font-sans">
+            <div style={{ animation: 'splashIn 1s ease-out' }} className="z-10 text-center">
+              <div style={{ animation: 'splashTextIn 0.8s ease-out 0.3s both' }}>
+                <h1 className="text-4xl font-extrabold tracking-tight text-white mb-2">{hostelConfig.shortName}</h1>
+                <p className="text-rose-400 text-sm font-semibold uppercase tracking-widest">{hostelConfig.subtitle}</p>
+              </div>
+            </div>
+            <div style={{ animation: 'splashPulse 3s ease-in-out infinite' }} className="absolute inset-0 z-0 pointer-events-none opacity-50">
+              <div className="absolute top-1/4 left-1/4 w-64 h-64 bg-rose-500/20 rounded-full blur-3xl" />
+              <div className="absolute bottom-1/4 right-1/4 w-64 h-64 bg-pink-500/20 rounded-full blur-3xl" />
+            </div>
+          </div>
+        );
+      }
+
+      if (loading) {
+        return (
+          <div className="min-h-screen flex items-center justify-center bg-zinc-50">
+            <div className="anim-spin rounded-full h-12 w-12 border-b-2 border-rose-600"></div>
+          </div>
+        );
+      }
+
+      const activeTenants = tenants.filter(t => t.status === 'active');
+      const filteredTenants = activeTenants.filter(t =>
+        t.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        t.phone.includes(searchQuery) ||
+        t.room_number.toString().includes(searchQuery)
+      );
+      const monthlyRevenue = activeTenants.reduce((s, t) => s + (t.monthly_rent || 0), 0);
+      const totalPending = activeTenants.reduce((s, t) => s + Math.max(0, t.total_rent - t.paid_rent), 0);
+
+      const exportToExcel = () => {
+        const payData = activeTenants.map(t => ({
+          Name: t.name, Phone: t.phone, Room: t.room_number, Bed: t.bed_number,
+          'Monthly Rent': t.monthly_rent, 'Total Billed': t.total_rent,
+          'Paid Amount': t.paid_rent, 'Pending Balance': t.total_rent - t.paid_rent,
+          Status: t.paid_rent >= t.total_rent ? 'Paid' : 'Pending'
+        }));
+        const allExpenses = DB.getExpenses();
+        const expData = allExpenses.map(e => ({
+          Date: e.date, Category: e.category,
+          Name: e.category === 'Other' && e.custom_name ? e.custom_name : e.category,
+          Amount: e.amount, Notes: e.notes || ''
+        }));
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(payData), "Payments");
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(expData), "Expenses");
+        const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+        const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        shareOrDownload(blob, 'Sri_Sai_Balaji_Girls_Hostel_Report.xlsx', blob.type);
+      };
+
+      const exportToPDF = () => {
+        const doc = new jsPDF();
+        doc.text("Sri Sai Balaji Girls Hostel - Payments Report", 14, 15);
+        doc.autoTable({
+          head: [['Name', 'Room', 'Monthly', 'Billed', 'Paid', 'Pending', 'Status']],
+          body: activeTenants.map(t => [t.name, t.room_number, t.monthly_rent.toString(), t.total_rent.toString(), t.paid_rent.toString(), (t.total_rent - t.paid_rent).toString(), t.paid_rent >= t.total_rent ? 'Paid' : 'Pending']),
+          startY: 20, styles: { fontSize: 9 },
+        });
+        const cm = new Date().toISOString().slice(0, 7);
+        const cmExpenses = DB.getExpenses(cm);
+        if (cmExpenses.length > 0) {
+          doc.addPage();
+          doc.text(`Sri Sai Balaji Girls Hostel - Expenses (${formatMonth(cm)})`, 14, 15);
+          doc.autoTable({
+            head: [['Date', 'Category', 'Amount', 'Notes']],
+            body: cmExpenses.map(e => [e.date, e.category === 'Other' && e.custom_name ? e.custom_name : e.category, e.amount.toString(), e.notes || '']),
+            startY: 20, styles: { fontSize: 9 },
+          });
+          const totalExp = cmExpenses.reduce((s, e) => s + e.amount, 0);
+          doc.text(`Total Expenses: Rs.${totalExp.toLocaleString()}`, 14, doc.lastAutoTable.finalY + 10);
+        }
+        const pdfBlob = doc.output('blob');
+        shareOrDownload(pdfBlob, 'Sri_Sai_Balaji_Girls_Hostel_Report.pdf', 'application/pdf');
+      };
+
+      const selectedRoomData = rooms.find(r => r.room_number.toString() === formData.room_number?.toString());
+      const capacity = selectedRoomData ? selectedRoomData.capacity : 4;
+      const occupiedBeds = activeTenants
+        .filter(t => t.room_number.toString() === formData.room_number?.toString() && t.id !== formData.id)
+        .map(t => t.bed_number);
+      const availableBeds = Array.from({ length: capacity }, (_, i) => i + 1).filter(b => !occupiedBeds.includes(b));
+
+      /* ── Helpers ───────────────────────── */
+      const dueDay = DB.getDueDay();
+      const getOverdueDays = (tenant) => {
+        if (tenant.total_rent - tenant.paid_rent <= 0) return 0;
+        const now = new Date();
+        const dueDate = new Date(now.getFullYear(), now.getMonth(), dueDay);
+        if (now <= dueDate) return 0;
+        return Math.floor((now - dueDate) / (1000 * 60 * 60 * 24));
+      };
+
+      const getMonthLedger = (tenant) => {
+        if (!tenant.joining_date) return [];
+        const allPayments = DB.getPayments(tenant.id);
+        const start = new Date(tenant.joining_date);
+        const now = new Date();
+        const months = [];
+        let d = new Date(start.getFullYear(), start.getMonth(), 1);
+        while (d <= now) {
+          const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+          const monthPayments = allPayments.filter(p => p.rent_month === key);
+          const paid = monthPayments.reduce((s, p) => s + p.amount, 0);
+          const rentForMonth = monthPayments.length > 0 && monthPayments[0].rent_for_month > 0 ? monthPayments[0].rent_for_month : tenant.monthly_rent;
+          months.push({ key, paid, rent: rentForMonth, status: paid >= rentForMonth ? 'paid' : paid > 0 ? 'partial' : 'unpaid' });
+          d.setMonth(d.getMonth() + 1);
+        }
+        return months;
+      };
+
+      const getRevenueChartData = () => {
+        const allPayments = DB.getAllPayments();
+        const months = [];
+        const now = new Date();
+        for (let i = 5; i >= 0; i--) {
+          const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+          const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+          const label = d.toLocaleString('default', { month: 'short' });
+          const collected = allPayments.filter(p => p.rent_month === key).reduce((s, p) => s + (p.amount || 0), 0);
+          const billed = activeTenants.filter(t => t.joining_date && t.joining_date.slice(0, 7) <= key).reduce((s, t) => s + (t.monthly_rent || 0), 0);
+          months.push({ key, label, collected, billed });
+        }
+        const maxVal = Math.max(...months.map(m => Math.max(m.collected, m.billed)), 1);
+        return { months, maxVal };
+      };
+
+      const overdueTenants = activeTenants.filter(t => getOverdueDays(t) > 0);
+
+      const getPendingMonthsSummary = () => {
+        const monthMap = {};
+        activeTenants.forEach(tenant => {
+          const ledger = getMonthLedger(tenant);
+          ledger.forEach(m => {
+            if (m.status !== 'paid') {
+              const pending = m.rent - m.paid;
+              if (pending > 0) {
+                if (!monthMap[m.key]) monthMap[m.key] = { key: m.key, totalPending: 0, count: 0 };
+                monthMap[m.key].totalPending += pending;
+                monthMap[m.key].count++;
+              }
+            }
+          });
+        });
+        return Object.values(monthMap).sort((a, b) => b.key.localeCompare(a.key));
+      };
+
+      const getMonthDetail = (monthKey) => {
+        const allPayments = DB.getAllPayments();
+        return activeTenants
+          .filter(t => t.joining_date && t.joining_date.slice(0, 7) <= monthKey)
+          .map(t => {
+            const monthPayments = allPayments.filter(p => p.tenant_id === t.id && p.rent_month === monthKey);
+            const paid = monthPayments.reduce((s, p) => s + p.amount, 0);
+            const rent = monthPayments.length > 0 && monthPayments[0].rent_for_month > 0 ? monthPayments[0].rent_for_month : t.monthly_rent;
+            return { tenant: t, paid, rent, status: paid >= rent ? 'paid' : paid > 0 ? 'partial' : 'unpaid' };
+          });
+      };
+
+      const handleBackup = () => {
+        try {
+          const json = DB.exportAll();
+          const blob = new Blob([json], { type: 'application/json' });
+          const date = new Date().toISOString().split('T')[0];
+          shareOrDownload(blob, `hostel_backup_${date}.json`, 'application/json');
+          localStorage.setItem('hostel_last_backup', date);
+          showToast('Backup exported successfully', 'success');
+        } catch (e) { showToast('Backup failed: ' + e.message, 'error'); }
+      };
+
+      const handleRestore = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          showConfirm('Restore Backup', 'This will replace ALL current data with the backup. Are you sure?', () => {
+            try {
+              DB.importAll(ev.target.result);
+              fetchData();
+              setHostelConfig(DB.getBranding() || DEFAULT_BRANDING);
+              showToast('Data restored successfully! Reloading...', 'success');
+              setTimeout(() => window.location.reload(), 1500);
+            } catch (err) { showToast('Invalid backup file: ' + err.message, 'error'); }
+          });
+        };
+        reader.readAsText(file);
+        e.target.value = '';
+      };
+
+      const handleSetPin = (newPin) => {
+        const cleaned = newPin.trim();
+        if (cleaned.length !== 4 || !/^\d{4}$/.test(cleaned)) { showToast('PIN must be exactly 4 digits', 'error'); return; }
+        DB.setPin(cleaned);
+        showToast('PIN set successfully', 'success');
+      };
+
+      const handleRemovePin = () => {
+        showConfirm('Remove PIN', 'Are you sure you want to remove the PIN lock?', () => {
+          DB.removePin();
+          showToast('PIN removed', 'success');
+        });
+      };
+
+      const closePinSetup = () => {
+        setShowPinSetup(false);
+        setPinSetupInput('');
+        setPinSetupFirst('');
+        setPinSetupStep('enter');
+      };
+
+      const handlePinSetupDigit = (digit) => {
+        if (pinSetupInput.length >= 4) return;
+        const next = pinSetupInput + digit;
+        setPinSetupInput(next);
+        if (next.length === 4) {
+          setTimeout(() => {
+            if (pinSetupStep === 'enter') {
+              setPinSetupFirst(next);
+              setPinSetupInput('');
+              setPinSetupStep('confirm');
+            } else {
+              if (next === pinSetupFirst) {
+                DB.setPin(next);
+                showToast('PIN set successfully', 'success');
+                closePinSetup();
+              } else {
+                showToast('PINs do not match. Try again.', 'error');
+                setPinSetupInput('');
+                setPinSetupFirst('');
+                setPinSetupStep('enter');
+              }
+            }
+          }, 300);
+        }
+      };
+
+      const handleSaveBranding = (config) => {
+        DB.saveBranding(config);
+        setHostelConfig(config);
+        setBrandingForm({ ...config });
+        showToast('Branding updated', 'success');
+      };
+
+      /* ── Render Views ──────────────────── */
+      const renderView = () => {
+        switch (view) {
+          case 'dashboard':
+            return (
+              <div key="dashboard" className="space-y-6 anim-fadeInUp">
+                {(() => {
+                  const pendingMonths = getPendingMonthsSummary();
+                  return (
+                <div className="bg-gradient-to-br from-rose-600 via-rose-700 to-pink-800 text-white p-6 rounded-[2rem] shadow-xl shadow-rose-200/50 relative overflow-hidden">
+                  <div className="relative z-10">
+                    <div className="flex justify-between items-start mb-4">
+                      <div>
+                        <p className="text-rose-200 text-xs font-medium mb-1 uppercase tracking-wider">Total Pending Rent</p>
+                        <h3 className="text-3xl font-extrabold tracking-tight">₹{totalPending.toLocaleString()}</h3>
+                      </div>
+                      <div className="bg-white/20 p-2 rounded-2xl backdrop-blur-md"><Icon name="alert-circle" className="w-5 h-5 text-white" /></div>
+                    </div>
+                    {pendingMonths.length > 0 && (
+                      <div className="mb-4 space-y-1.5">
+                        {pendingMonths.slice(0, 4).map(m => (
+                          <div key={m.key} className="flex justify-between items-center bg-white/10 rounded-xl px-3 py-2 backdrop-blur-sm">
+                            <span className="text-sm font-semibold">{formatMonth(m.key)}</span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-white/70 text-[10px]">{m.count} tenant{m.count > 1 ? 's' : ''}</span>
+                              <span className="font-bold text-sm">₹{m.totalPending.toLocaleString()}</span>
+                            </div>
+                          </div>
+                        ))}
+                        {pendingMonths.length > 4 && <p className="text-rose-200 text-[10px] text-center">+{pendingMonths.length - 4} more month{pendingMonths.length - 4 > 1 ? 's' : ''}</p>}
+                      </div>
+                    )}
+                    <button onClick={() => setView('alerts')} className="bg-white/10 hover:bg-white/20 transition-colors border border-white/20 text-white px-4 py-2.5 rounded-2xl text-xs font-semibold flex items-center gap-2 backdrop-blur-md w-full justify-center">
+                      View Defaulters <Icon name="chevron-right" className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="absolute -right-8 -bottom-8 opacity-10"><Icon name="credit-card" className="w-48 h-48" /></div>
+                  <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full blur-3xl -mr-10 -mt-10"></div>
+                </div>
+                  );
+                })()}
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="bg-white p-5 rounded-[2rem] shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-zinc-100/60">
+                    <div className="bg-blue-50 w-10 h-10 rounded-2xl flex items-center justify-center mb-3"><Icon name="users" className="w-5 h-5 text-blue-600" /></div>
+                    <p className="text-zinc-400 text-[10px] font-bold uppercase tracking-wider mb-1">Occupancy</p>
+                    <p className="text-xl font-extrabold text-zinc-900">{stats?.occupancy}<span className="text-sm text-zinc-400 font-semibold">/{stats?.totalBeds}</span></p>
+                  </div>
+                  <div className="bg-white p-5 rounded-[2rem] shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-zinc-100/60">
+                    <div className="bg-emerald-50 w-10 h-10 rounded-2xl flex items-center justify-center mb-3"><Icon name="credit-card" className="w-5 h-5 text-emerald-600" /></div>
+                    <p className="text-zinc-400 text-[10px] font-bold uppercase tracking-wider mb-1">Monthly Rev.</p>
+                    <p className="text-xl font-extrabold text-zinc-900">₹{monthlyRevenue.toLocaleString()}</p>
+                  </div>
+                </div>
+
+                {(() => {
+                  const cm = new Date().toISOString().slice(0, 7);
+                  const cmExpenses = DB.getExpenses(cm);
+                  const totalExpense = cmExpenses.reduce((s, e) => s + e.amount, 0);
+                  const profit = monthlyRevenue - totalExpense;
+                  const isProfit = profit >= 0;
+                  return (
+                    <div className={`p-4 rounded-2xl border ${isProfit ? 'bg-emerald-50 border-emerald-200' : 'bg-rose-50 border-rose-200'} flex items-center gap-3`}
+                      onClick={() => setView('expenses')}>
+                      <div className={`${isProfit ? 'bg-emerald-100' : 'bg-rose-100'} p-2.5 rounded-xl`}>
+                        <Icon name={isProfit ? 'trending-up' : 'trending-down'} className={`w-5 h-5 ${isProfit ? 'text-emerald-600' : 'text-rose-600'}`} />
+                      </div>
+                      <div className="flex-1">
+                        <p className={`font-bold text-sm ${isProfit ? 'text-emerald-800' : 'text-rose-800'}`}>
+                          {formatMonth(cm)} {isProfit ? 'Profit' : 'Loss'}: ₹{Math.abs(profit).toLocaleString()}
+                        </p>
+                        <p className={`text-[10px] ${isProfit ? 'text-emerald-600' : 'text-rose-600'}`}>
+                          Rev: ₹{monthlyRevenue.toLocaleString()} − Exp: ₹{totalExpense.toLocaleString()}
+                        </p>
+                      </div>
+                      <Icon name="chevron-right" className={`w-4 h-4 ${isProfit ? 'text-emerald-400' : 'text-rose-400'}`} />
+                    </div>
+                  );
+                })()}
+
+                {overdueTenants.length > 0 && (
+                  <div className="bg-amber-50 border border-amber-200 p-4 rounded-2xl flex items-center gap-3">
+                    <div className="bg-amber-100 p-2 rounded-xl"><Icon name="clock" className="w-5 h-5 text-amber-600" /></div>
+                    <div className="flex-1">
+                      <p className="font-bold text-amber-800 text-sm">{overdueTenants.length} tenant{overdueTenants.length > 1 ? 's' : ''} overdue</p>
+                      <p className="text-amber-600 text-xs">Rent due day: {dueDay}th of each month</p>
+                    </div>
+                    <button onClick={() => setView('alerts')} className="text-amber-700 text-xs font-bold">View</button>
+                  </div>
+                )}
+
+                {(() => {
+                  const chart = getRevenueChartData();
+                  return (
+                    <div className="bg-white p-5 rounded-[2rem] shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-zinc-100/60">
+                      <h4 className="text-zinc-900 font-extrabold text-sm mb-4 flex items-center gap-2"><Icon name="bar-chart" className="w-4 h-4 text-rose-500" /> Revenue (Last 6 Months)</h4>
+                      <div className="flex items-end gap-2 h-32">
+                        {chart.months.map(m => (
+                          <div key={m.key} className="flex-1 flex flex-col items-center gap-1">
+                            <div className="w-full relative" style={{ height: '100px' }}>
+                              <div className="absolute bottom-0 w-full bg-rose-100 rounded-t-lg" style={{ height: `${Math.max((m.billed / chart.maxVal) * 100, 2)}%` }} />
+                              <div className="absolute bottom-0 w-full bg-rose-500 rounded-t-lg" style={{ height: `${Math.max((m.collected / chart.maxVal) * 100, 2)}%` }} />
+                            </div>
+                            <span className="text-[9px] font-bold text-zinc-500">{m.label}</span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-4 mt-3 justify-center">
+                        <span className="flex items-center gap-1 text-[10px] text-zinc-500"><span className="w-2.5 h-2.5 bg-rose-500 rounded-sm inline-block" /> Collected</span>
+                        <span className="flex items-center gap-1 text-[10px] text-zinc-500"><span className="w-2.5 h-2.5 bg-rose-100 rounded-sm inline-block" /> Expected</span>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {(() => {
+                  const now = new Date();
+                  const monthOptions = [];
+                  for (let i = 0; i < 12; i++) {
+                    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+                    monthOptions.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+                  }
+                  const detail = getMonthDetail(dashMonth);
+                  const totalRent = detail.reduce((s, d) => s + d.rent, 0);
+                  const totalPaidMonth = detail.reduce((s, d) => s + d.paid, 0);
+                  const paidCount = detail.filter(d => d.status === 'paid').length;
+                  const partialCount = detail.filter(d => d.status === 'partial').length;
+                  const unpaidCount = detail.filter(d => d.status === 'unpaid').length;
+                  return (
+                    <div className="bg-white p-5 rounded-[2rem] shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-zinc-100/60">
+                      <div className="flex items-center justify-between mb-4">
+                        <h4 className="text-zinc-900 font-extrabold text-sm flex items-center gap-2"><Icon name="calendar" className="w-4 h-4 text-indigo-500" /> Monthly Tracker</h4>
+                        <select value={dashMonth} onChange={e => setDashMonth(e.target.value)}
+                          className="text-xs font-bold bg-indigo-50 text-indigo-700 border-0 rounded-xl px-3 py-1.5 focus:ring-2 focus:ring-indigo-200 outline-none">
+                          {monthOptions.map(m => <option key={m} value={m}>{formatMonth(m)}</option>)}
+                        </select>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 mb-4">
+                        <div className="text-center bg-emerald-50 rounded-xl py-2">
+                          <p className="text-lg font-extrabold text-emerald-600">{paidCount}</p>
+                          <p className="text-[9px] font-bold text-emerald-500 uppercase">Paid</p>
+                        </div>
+                        <div className="text-center bg-amber-50 rounded-xl py-2">
+                          <p className="text-lg font-extrabold text-amber-600">{partialCount}</p>
+                          <p className="text-[9px] font-bold text-amber-500 uppercase">Partial</p>
+                        </div>
+                        <div className="text-center bg-rose-50 rounded-xl py-2">
+                          <p className="text-lg font-extrabold text-rose-600">{unpaidCount}</p>
+                          <p className="text-[9px] font-bold text-rose-500 uppercase">Unpaid</p>
+                        </div>
+                      </div>
+                      <div className="flex justify-between items-center bg-zinc-50 rounded-xl px-3 py-2 mb-3">
+                        <span className="text-xs text-zinc-500 font-semibold">Collected / Expected</span>
+                        <span className="text-sm font-extrabold text-zinc-800">₹{totalPaidMonth.toLocaleString()} <span className="text-zinc-400 font-semibold">/ ₹{totalRent.toLocaleString()}</span></span>
+                      </div>
+                      <div className="space-y-2 max-h-48 overflow-y-auto">
+                        {detail.map(d => (
+                          <div key={d.tenant.id} className="flex items-center justify-between py-1.5 px-2 rounded-lg hover:bg-zinc-50 transition-colors"
+                            onClick={() => { setSelectedTenant(d.tenant); fetchPayments(d.tenant.id); setView('tenant_details'); }}>
+                            <div className="flex items-center gap-2 flex-1 min-w-0">
+                              <div className={`w-2 h-2 rounded-full flex-shrink-0 ${d.status === 'paid' ? 'bg-emerald-500' : d.status === 'partial' ? 'bg-amber-500' : 'bg-rose-500'}`} />
+                              <span className="text-xs font-semibold text-zinc-700 truncate">{d.tenant.name}</span>
+                              {d.tenant.room_number && <span className="text-[9px] text-zinc-400">R{d.tenant.room_number}-B{d.tenant.bed_number}</span>}
+                            </div>
+                            <div className="text-right flex-shrink-0 ml-2">
+                              <span className={`text-xs font-bold ${d.status === 'paid' ? 'text-emerald-600' : d.status === 'partial' ? 'text-amber-600' : 'text-rose-600'}`}>
+                                ₹{d.paid.toLocaleString()}
+                              </span>
+                              <span className="text-[10px] text-zinc-400"> / ₹{d.rent.toLocaleString()}</span>
+                            </div>
+                          </div>
+                        ))}
+                        {detail.length === 0 && <p className="text-xs text-zinc-400 text-center py-4">No active tenants</p>}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <div className="space-y-4">
+                  <h4 className="text-zinc-900 font-extrabold text-base px-1">Quick Actions</h4>
+                  <div className="grid grid-cols-4 gap-3">
+                    <button onClick={() => { resetTenantForm(); setView('add'); }} className="flex flex-col items-center justify-center bg-white py-3 rounded-3xl border border-zinc-100/60 shadow-[0_8px_30px_rgb(0,0,0,0.04)] active:scale-95 transition-transform">
+                      <div className="bg-rose-50 p-3 rounded-2xl mb-2"><Icon name="plus" className="w-4 h-4 text-rose-600" /></div>
+                      <span className="text-[10px] font-bold text-zinc-600">Add</span>
+                    </button>
+                    <button onClick={() => setView('rooms')} className="flex flex-col items-center justify-center bg-white py-3 rounded-3xl border border-zinc-100/60 shadow-[0_8px_30px_rgb(0,0,0,0.04)] active:scale-95 transition-transform">
+                      <div className="bg-amber-50 p-3 rounded-2xl mb-2"><Icon name="bed" className="w-4 h-4 text-amber-600" /></div>
+                      <span className="text-[10px] font-bold text-zinc-600">Rooms</span>
+                    </button>
+                    <button onClick={() => setView('expenses')} className="flex flex-col items-center justify-center bg-white py-3 rounded-3xl border border-zinc-100/60 shadow-[0_8px_30px_rgb(0,0,0,0.04)] active:scale-95 transition-transform">
+                      <div className="bg-violet-50 p-3 rounded-2xl mb-2"><Icon name="wallet" className="w-4 h-4 text-violet-600" /></div>
+                      <span className="text-[10px] font-bold text-zinc-600">Expenses</span>
+                    </button>
+                    <button onClick={() => setView('reports')} className="flex flex-col items-center justify-center bg-white py-3 rounded-3xl border border-zinc-100/60 shadow-[0_8px_30px_rgb(0,0,0,0.04)] active:scale-95 transition-transform">
+                      <div className="bg-emerald-50 p-3 rounded-2xl mb-2"><Icon name="file-down" className="w-4 h-4 text-emerald-600" /></div>
+                      <span className="text-[10px] font-bold text-zinc-600">Reports</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+
+          case 'rooms':
+            return (
+              <div key="rooms" className="space-y-4 anim-fadeInRight">
+                <div className="flex items-center justify-between mb-6">
+                  <div className="flex items-center gap-3">
+                    <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
+                    <h2 className="text-xl font-bold">Room Map</h2>
+                  </div>
+                  <button onClick={() => setView('manage_rooms')} className="text-rose-600 text-sm font-bold">Edit Rooms</button>
+                </div>
+                <p className="text-xs text-zinc-500 mb-4 px-1">Tap on any room to view bed availability and tenant details.</p>
+                <div className="grid grid-cols-3 gap-3">
+                  {rooms.map(room => {
+                    const rt = activeTenants.filter(t => t.room_number.toString() === room.room_number.toString());
+                    const occ = rt.length;
+                    const isFull = occ >= room.capacity;
+                    const cc = isFull ? 'bg-rose-50 border-rose-200 text-rose-700' : occ > 0 ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-white border-zinc-100 text-zinc-400';
+                    return (
+                      <button key={room.id} onClick={() => setSelectedRoom(room)} className={`aspect-square rounded-3xl flex flex-col items-center justify-center border-2 transition-all active:scale-95 ${cc}`}>
+                        <span className="text-[10px] font-bold uppercase opacity-60">Room</span>
+                        <span className="text-xl font-bold">{room.room_number}</span>
+                        <span className="text-[10px] mt-1 font-medium">{occ}/{room.capacity} Filled</span>
+                        <div className="flex flex-wrap justify-center gap-0.5 mt-1 px-2">
+                          {Array.from({ length: room.capacity }).map((_, i) => <div key={i} className={`w-1.5 h-1.5 rounded-full ${i < occ ? 'bg-current' : 'bg-zinc-200'}`} />)}
+                        </div>
+                      </button>
+                    );
+                  })}
+                  {rooms.length === 0 && (
+                    <div className="col-span-3 py-16 text-center">
+                      <Icon name="bed" className="w-12 h-12 text-zinc-300 mx-auto mb-3" />
+                      <p className="text-zinc-500 font-medium">No rooms configured</p>
+                      <p className="text-zinc-400 text-xs mt-1">Add rooms from the Manage Rooms section</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+
+          case 'manage_rooms':
+            return (
+              <div key="manage_rooms" className="space-y-4 anim-fadeInRight">
+                <div className="flex items-center gap-3 mb-6">
+                  <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
+                  <h2 className="text-xl font-bold">Manage Rooms</h2>
+                </div>
+                <form onSubmit={handleAddRoom} className="bg-white p-4 rounded-2xl border border-zinc-100 shadow-sm flex gap-2 items-end">
+                  <div className="flex-1">
+                    <label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Room No.</label>
+                    <input required type="text" className="w-full bg-zinc-50 border-none rounded-xl py-2 px-3 focus:ring-2 focus:ring-rose-500 outline-none" value={roomForm.room_number} onChange={e => setRoomForm({...roomForm, room_number: e.target.value})} />
+                  </div>
+                  <div className="w-20">
+                    <label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Beds</label>
+                    <input required type="number" min="1" className="w-full bg-zinc-50 border-none rounded-xl py-2 px-3 focus:ring-2 focus:ring-rose-500 outline-none" value={roomForm.capacity} onChange={e => setRoomForm({...roomForm, capacity: parseInt(e.target.value)})} />
+                  </div>
+                  <button type="submit" disabled={submitting} className="bg-rose-600 text-white p-2.5 rounded-xl shadow-sm disabled:opacity-50">
+                    {submitting ? <Icon name="loader" className="w-5 h-5 anim-spin" /> : <Icon name="plus" className="w-5 h-5" />}
+                  </button>
+                </form>
+                <div className="space-y-2">
+                  {rooms.map(room => {
+                    const occupied = tenants.filter(t => t.room_number === room.room_number && t.status === 'active').length;
+                    return (
+                    <div key={room.id} className="bg-white p-4 rounded-2xl border border-zinc-100 shadow-sm">
+                      <div className="flex justify-between items-center">
+                        <div>
+                          <h4 className="font-bold text-zinc-900">Room {room.room_number}</h4>
+                          <p className="text-xs text-zinc-500">{occupied}/{room.capacity} beds occupied</p>
+                        </div>
+                        <button onClick={() => handleDeleteRoom(room.id)} className="p-2 text-rose-500 bg-rose-50 rounded-full"><Icon name="trash" className="w-4 h-4" /></button>
+                      </div>
+                      <div className="flex items-center justify-between mt-3 pt-3 border-t border-zinc-100">
+                        <span className="text-xs font-semibold text-zinc-500">Bed Count</span>
+                        <div className="flex items-center gap-3">
+                          <button onClick={() => {
+                            try { DB.updateRoom(room.id, room.capacity - 1); fetchData(); showToast('Bed removed', 'success'); }
+                            catch (err) { showToast(err.message, 'error'); }
+                          }} disabled={room.capacity <= 1}
+                            className="w-8 h-8 rounded-full bg-zinc-100 flex items-center justify-center text-zinc-600 font-bold text-lg disabled:opacity-30 active:scale-90 transition-transform">−</button>
+                          <span className="text-lg font-extrabold text-zinc-800 w-6 text-center">{room.capacity}</span>
+                          <button onClick={() => {
+                            try { DB.updateRoom(room.id, room.capacity + 1); fetchData(); showToast('Bed added', 'success'); }
+                            catch (err) { showToast(err.message, 'error'); }
+                          }}
+                            className="w-8 h-8 rounded-full bg-rose-100 flex items-center justify-center text-rose-600 font-bold text-lg active:scale-90 transition-transform">+</button>
+                        </div>
+                      </div>
+                    </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+
+          case 'tenants':
+            return (
+              <div key="tenants" className="space-y-4 anim-fadeInRight">
+                <div className="flex items-center gap-3 mb-4">
+                  <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
+                  <h2 className="text-xl font-bold">Tenants</h2>
+                </div>
+                <div className="relative mb-6">
+                  <Icon name="search" className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-400 w-5 h-5" />
+                  <input type="text" placeholder="Search by name, phone, or room..." className="w-full bg-white border border-zinc-200 rounded-2xl py-3 pl-12 pr-4 focus:outline-none focus:ring-2 focus:ring-rose-500 transition-all" value={searchQuery} onChange={e => setSearchQuery(e.target.value)} />
+                </div>
+                <div className="space-y-3">
+                  {filteredTenants.map(tenant => {
+                    const od = getOverdueDays(tenant);
+                    return (
+                    <div key={tenant.id} onClick={() => { setSelectedTenant(tenant); fetchPayments(tenant.id); setView('tenant_details'); }} className="bg-white p-4 rounded-3xl border border-zinc-100 shadow-sm active:scale-[0.98] transition-transform cursor-pointer">
+                      <div className="flex justify-between items-start mb-2">
+                        <div>
+                          <h4 className="font-bold text-zinc-900 text-base">{tenant.name}</h4>
+                          <p className="text-zinc-500 text-xs flex items-center gap-1 mt-1"><Icon name="bed" className="w-3 h-3" /> Room {tenant.room_number}, Bed {tenant.bed_number}</p>
+                        </div>
+                        <div className="flex flex-col items-end gap-1">
+                          <div className={`px-2 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${tenant.paid_rent >= tenant.total_rent ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                            {tenant.paid_rent >= tenant.total_rent ? 'Paid' : 'Due'}
+                          </div>
+                          {od > 0 && <span className="text-[10px] font-bold text-rose-600">{od}d overdue</span>}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-4 text-xs text-zinc-500 mt-3">
+                        <span className="flex items-center gap-1"><Icon name="phone" className="w-3 h-3" /> {tenant.phone}</span>
+                        <span className="flex items-center gap-1"><Icon name="credit-card" className="w-3 h-3" /> ₹{tenant.paid_rent}/{tenant.total_rent}</span>
+                      </div>
+                    </div>
+                    );
+                  })}
+                  {filteredTenants.length === 0 && (
+                    <div className="py-16 text-center">
+                      {searchQuery ? (<><Icon name="search" className="w-12 h-12 text-zinc-300 mx-auto mb-3" /><p className="text-zinc-500 font-medium">No results for "{searchQuery}"</p><p className="text-zinc-400 text-xs mt-1">Try a different name, phone, or room number</p></>) :
+                      (<><Icon name="user-plus" className="w-12 h-12 text-zinc-300 mx-auto mb-3" /><p className="text-zinc-500 font-medium">No tenants registered yet</p><p className="text-zinc-400 text-xs mt-1">Tap the + button to add your first tenant</p></>)}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+
+          case 'tenant_details':
+            if (!selectedTenant) return null;
+            return (
+              <div key="tenant_details" className="space-y-4 anim-fadeInRight">
+                <div className="flex items-center justify-between mb-4">
+                  <div className="flex items-center gap-3">
+                    <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
+                    <h2 className="text-xl font-bold">Tenant Profile</h2>
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={() => { setFormData(selectedTenant); setView('add'); }} className="px-3 py-1.5 bg-rose-50 text-rose-600 rounded-full text-xs font-bold flex items-center gap-1"><Icon name="edit" className="w-3 h-3" /> Edit / Move</button>
+                    <button onClick={() => handleCheckout(selectedTenant.id)} className="p-2 bg-rose-50 text-rose-600 rounded-full"><Icon name="trash" className="w-4 h-4" /></button>
+                  </div>
+                </div>
+
+                <div className="bg-white p-5 rounded-3xl border border-zinc-100 shadow-sm space-y-4">
+                  <div>
+                    <h3 className="text-2xl font-bold text-zinc-900">{selectedTenant.name}</h3>
+                    <p className="text-rose-600 font-medium flex items-center gap-1 text-sm mt-1"><Icon name="bed" className="w-4 h-4" /> Room {selectedTenant.room_number} • Bed {selectedTenant.bed_number}</p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-4 pt-4 border-t border-zinc-100">
+                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Phone</p><p className="text-sm font-medium text-zinc-700 flex items-center gap-1"><Icon name="phone" className="w-3 h-3" /> {selectedTenant.phone}</p></div>
+                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Joined</p><p className="text-sm font-medium text-zinc-700 flex items-center gap-1"><Icon name="calendar" className="w-3 h-3" /> {selectedTenant.joining_date}</p></div>
+                    {selectedTenant.emergency_contact && <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Emergency</p><p className="text-sm font-medium text-zinc-700 flex items-center gap-1"><Icon name="activity" className="w-3 h-3 text-rose-500" /> {selectedTenant.emergency_contact}</p></div>}
+                  </div>
+                  <div className="pt-4 border-t border-zinc-100">
+                    <p className="text-[10px] font-bold text-zinc-400 uppercase mb-1">Address</p>
+                    <p className="text-sm text-zinc-600 flex items-start gap-1"><Icon name="map-pin" className="w-4 h-4 shrink-0 mt-0.5" /> {selectedTenant.address}</p>
+                  </div>
+                  {selectedTenant.notes && <div className="pt-4 border-t border-zinc-100"><p className="text-[10px] font-bold text-zinc-400 uppercase mb-1">Notes</p><p className="text-sm text-zinc-600 flex items-start gap-1"><Icon name="file-text" className="w-4 h-4 shrink-0 mt-0.5" /> {selectedTenant.notes}</p></div>}
+                </div>
+
+                <div className="bg-rose-900 text-white p-5 rounded-3xl shadow-lg">
+                  <div className="flex justify-between items-end mb-4">
+                    <div>
+                      <p className="text-rose-200 text-xs font-medium mb-1">Rent Progress</p>
+                      <p className="text-2xl font-bold">₹{selectedTenant.paid_rent} <span className="text-sm text-rose-300 font-normal">/ ₹{selectedTenant.total_rent}</span></p>
+                    </div>
+                    <button onClick={() => { setEditingPaymentId(null); setPaymentForm({ amount: 0, date: new Date().toISOString().split('T')[0], method: 'cash', notes: '', rent_month: new Date().toISOString().slice(0, 7), rent_for_month: selectedTenant.monthly_rent }); setShowPaymentModal(true); }} className="bg-white text-rose-900 px-4 py-2 rounded-xl text-sm font-bold shadow-sm active:scale-95 transition-transform">
+                      Add Payment
+                    </button>
+                  </div>
+                  <div className="w-full bg-rose-950 h-2 rounded-full overflow-hidden">
+                    <div className="bg-emerald-400 h-full transition-all duration-500" style={{ width: `${Math.min((selectedTenant.paid_rent / selectedTenant.total_rent) * 100, 100)}%` }} />
+                  </div>
+                </div>
+
+                {(() => {
+                  const ledger = getMonthLedger(selectedTenant);
+                  if (ledger.length === 0) return null;
+                  return (
+                    <div className="bg-white p-5 rounded-3xl border border-zinc-100 shadow-sm">
+                      <h4 className="font-bold text-zinc-900 mb-3 flex items-center gap-2"><Icon name="calendar" className="w-4 h-4 text-rose-500" /> Month-wise Ledger</h4>
+                      <div className="space-y-2 max-h-64 overflow-y-auto no-scrollbar">
+                        {ledger.slice().reverse().map(m => (
+                          <div key={m.key} className={`flex items-center justify-between p-3 rounded-xl border ${m.status === 'paid' ? 'bg-emerald-50 border-emerald-100' : m.status === 'partial' ? 'bg-amber-50 border-amber-100' : 'bg-rose-50 border-rose-100'}`}>
+                            <div>
+                              <p className="font-bold text-sm text-zinc-800">{formatMonth(m.key)}</p>
+                              <p className="text-[10px] text-zinc-500">Rent: ₹{m.rent.toLocaleString()}</p>
+                            </div>
+                            <div className="text-right">
+                              <p className={`font-bold text-sm ${m.status === 'paid' ? 'text-emerald-700' : m.status === 'partial' ? 'text-amber-700' : 'text-rose-700'}`}>
+                                ₹{m.paid.toLocaleString()}
+                              </p>
+                              <span className={`text-[10px] font-bold uppercase ${m.status === 'paid' ? 'text-emerald-600' : m.status === 'partial' ? 'text-amber-600' : 'text-rose-600'}`}>
+                                {m.status === 'paid' ? 'Paid' : m.status === 'partial' ? 'Partial' : 'Unpaid'}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <div className="bg-white p-5 rounded-3xl border border-zinc-100 shadow-sm">
+                  <h4 className="font-bold text-zinc-900 mb-4 flex items-center gap-2"><Icon name="history" className="w-4 h-4" /> Payment History</h4>
+                  {payments.length === 0 ? (
+                    <div className="text-center py-8"><Icon name="inbox" className="w-10 h-10 text-zinc-300 mx-auto mb-2" /><p className="text-sm text-zinc-500">No payments recorded yet</p><p className="text-xs text-zinc-400 mt-1">Tap "Add Payment" above to record one</p></div>
+                  ) : (
+                    <div className="space-y-3">
+                      {payments.map(payment => (
+                        <div key={payment.id} className="bg-zinc-50 rounded-2xl overflow-hidden border border-zinc-100">
+                          {payment.rent_month && (
+                            <div className="bg-rose-600 text-white px-4 py-2 flex items-center justify-between">
+                              <span className="font-bold text-sm flex items-center gap-2">
+                                <Icon name="calendar" className="w-4 h-4" /> {formatMonth(payment.rent_month)}
+                              </span>
+                              <span className="text-rose-200 text-xs font-medium">Rent Month</span>
+                            </div>
+                          )}
+                          {!payment.rent_month && (
+                            <div className="bg-zinc-600 text-white px-4 py-2 flex items-center justify-between">
+                              <span className="font-bold text-sm">Payment</span>
+                              <span className="text-zinc-300 text-xs font-medium">No month specified</span>
+                            </div>
+                          )}
+                          <div className="p-4">
+                            <div className="flex justify-between items-start mb-2">
+                              <div>
+                                <p className="font-extrabold text-zinc-900 text-lg">₹{payment.amount.toLocaleString()}</p>
+                                {payment.rent_for_month > 0 && payment.rent_for_month !== selectedTenant.monthly_rent && <p className="text-xs text-rose-600 font-semibold">Month rent: ₹{payment.rent_for_month.toLocaleString()}</p>}
+                                <div className="flex items-center gap-2 mt-1">
+                                  <span className="bg-white border border-zinc-200 text-zinc-600 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full">{payment.method}</span>
+                                  <span className="text-xs text-zinc-500">{payment.date}</span>
+                                </div>
+                                {payment.notes && <p className="text-xs text-zinc-500 mt-2 italic">"{payment.notes}"</p>}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 mt-3 pt-3 border-t border-zinc-100">
+                              <button onClick={(e) => { e.stopPropagation(); handleEditPayment(payment); }} className="flex-1 flex items-center justify-center gap-1 py-2 bg-zinc-100 text-zinc-600 rounded-xl text-xs font-bold active:scale-95 transition-transform"><Icon name="edit" className="w-3.5 h-3.5" /> Edit</button>
+                              <button onClick={(e) => { e.stopPropagation(); handleDeletePayment(payment.id); }} className="flex-1 flex items-center justify-center gap-1 py-2 bg-rose-50 text-rose-600 rounded-xl text-xs font-bold active:scale-95 transition-transform"><Icon name="trash" className="w-3.5 h-3.5" /> Delete</button>
+                              <button onClick={(e) => { e.stopPropagation(); downloadReceipt(selectedTenant, payment); }} className="flex-1 flex items-center justify-center gap-1 py-2 bg-emerald-50 text-emerald-600 rounded-xl text-xs font-bold active:scale-95 transition-transform"><Icon name="download" className="w-3.5 h-3.5" /> Receipt</button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+
+          case 'expenses':
+            return (() => {
+              const monthExpenses = DB.getExpenses(expenseMonth).sort((a, b) => b.date.localeCompare(a.date));
+              const monthTotal = monthExpenses.reduce((s, e) => s + e.amount, 0);
+              const byCategory = {};
+              monthExpenses.forEach(e => {
+                const key = e.category === 'Other' && e.custom_name ? e.custom_name : e.category;
+                byCategory[key] = (byCategory[key] || 0) + e.amount;
+              });
+              const now = new Date();
+              const monthOptions = [];
+              for (let i = 0; i < 12; i++) {
+                const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+                monthOptions.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+              }
+              const handleExpenseSubmit = (e) => {
+                e.preventDefault();
+                if (!expenseForm.amount || parseFloat(expenseForm.amount) <= 0) { showToast('Enter a valid amount', 'error'); return; }
+                if (expenseForm.category === 'Other' && !expenseForm.custom_name.trim()) { showToast('Enter expense name for Other', 'error'); return; }
+                try {
+                  if (editingExpenseId) { DB.updateExpense(editingExpenseId, expenseForm); showToast('Expense updated', 'success'); }
+                  else { DB.addExpense(expenseForm); showToast('Expense added', 'success'); }
+                  setExpenseForm({ category: 'Electricity', custom_name: '', amount: '', date: new Date().toISOString().split('T')[0], notes: '' });
+                  setEditingExpenseId(null);
+                  setShowExpenseForm(false);
+                } catch (err) { showToast(err.message, 'error'); }
+              };
+              return (
+              <div key="expenses" className="space-y-4 anim-fadeInRight">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="flex items-center gap-3">
+                    <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
+                    <h2 className="text-xl font-bold">Expenses</h2>
+                  </div>
+                  <button onClick={() => { setShowExpenseForm(!showExpenseForm); setEditingExpenseId(null); setExpenseForm({ category: 'Electricity', custom_name: '', amount: '', date: new Date().toISOString().split('T')[0], notes: '' }); }}
+                    className="bg-rose-600 text-white px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1">
+                    <Icon name="plus" className="w-3 h-3" /> Add
+                  </button>
+                </div>
+
+                {showExpenseForm && (
+                  <form onSubmit={handleExpenseSubmit} className="bg-white p-4 rounded-2xl border border-zinc-100 shadow-sm space-y-3">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Category</label>
+                        <select className="w-full bg-zinc-50 border-none rounded-xl py-2.5 px-3 text-sm focus:ring-2 focus:ring-rose-500 outline-none"
+                          value={expenseForm.category} onChange={e => setExpenseForm({...expenseForm, category: e.target.value, custom_name: ''})}>
+                          {EXPENSE_CATEGORIES.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Amount (₹)</label>
+                        <input required type="number" min="1" className="w-full bg-zinc-50 border-none rounded-xl py-2.5 px-3 text-sm focus:ring-2 focus:ring-rose-500 outline-none"
+                          value={expenseForm.amount} onChange={e => setExpenseForm({...expenseForm, amount: e.target.value})} placeholder="0" />
+                      </div>
+                    </div>
+                    {expenseForm.category === 'Other' && (
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Expense Name</label>
+                        <input required type="text" className="w-full bg-zinc-50 border-none rounded-xl py-2.5 px-3 text-sm focus:ring-2 focus:ring-rose-500 outline-none"
+                          value={expenseForm.custom_name} onChange={e => setExpenseForm({...expenseForm, custom_name: e.target.value})} placeholder="e.g. Pest Control, Furniture..." />
+                      </div>
+                    )}
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Date</label>
+                        <input required type="date" className="w-full bg-zinc-50 border-none rounded-xl py-2.5 px-3 text-sm focus:ring-2 focus:ring-rose-500 outline-none"
+                          value={expenseForm.date} onChange={e => setExpenseForm({...expenseForm, date: e.target.value})} />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Notes</label>
+                        <input type="text" className="w-full bg-zinc-50 border-none rounded-xl py-2.5 px-3 text-sm focus:ring-2 focus:ring-rose-500 outline-none"
+                          value={expenseForm.notes} onChange={e => setExpenseForm({...expenseForm, notes: e.target.value})} placeholder="Optional" />
+                      </div>
+                    </div>
+                    <div className="flex gap-2">
+                      <button type="submit" className="flex-1 bg-rose-600 text-white py-2.5 rounded-xl font-bold text-sm active:scale-95 transition-transform">
+                        {editingExpenseId ? 'Update' : 'Save Expense'}
+                      </button>
+                      {editingExpenseId && <button type="button" onClick={() => { setEditingExpenseId(null); setShowExpenseForm(false); setExpenseForm({ category: 'Electricity', custom_name: '', amount: '', date: new Date().toISOString().split('T')[0], notes: '' }); }}
+                        className="px-4 bg-zinc-100 text-zinc-600 py-2.5 rounded-xl font-bold text-sm">Cancel</button>}
+                    </div>
+                  </form>
+                )}
+
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <select value={expenseMonth} onChange={e => setExpenseMonth(e.target.value)}
+                    className="text-xs font-bold bg-indigo-50 text-indigo-700 border-0 rounded-xl px-3 py-1.5 focus:ring-2 focus:ring-indigo-200 outline-none">
+                    {monthOptions.map(m => <option key={m} value={m}>{formatMonth(m)}</option>)}
+                  </select>
+                  <div className="flex items-center gap-2 ml-auto">
+                    <button type="button" onClick={() => exportMonthlyExpensesPDF(expenseMonth)}
+                      className="text-xs font-bold bg-rose-600 text-white rounded-xl px-3 py-1.5 flex items-center gap-1 shadow-sm active:scale-95 transition-transform">
+                      <Icon name="download" className="w-3.5 h-3.5" /> Export PDF
+                    </button>
+                    <span className="text-sm font-extrabold text-zinc-800 whitespace-nowrap">Total: ₹{monthTotal.toLocaleString()}</span>
+                  </div>
+                </div>
+
+                {Object.keys(byCategory).length > 0 && (
+                  <div className="bg-white p-4 rounded-2xl border border-zinc-100 shadow-sm">
+                    <div className="space-y-2">
+                      {Object.entries(byCategory).sort((a, b) => b[1] - a[1]).map(([cat, amt]) => {
+                        const pct = monthTotal > 0 ? (amt / monthTotal) * 100 : 0;
+                        const meta = getCategoryMeta(cat);
+                        return (
+                          <div key={cat} className="flex items-center gap-3">
+                            <div className={`w-8 h-8 rounded-lg bg-${meta.color}-50 flex items-center justify-center flex-shrink-0`}><Icon name={meta.icon} className={`w-4 h-4 text-${meta.color}-500`} /></div>
+                            <div className="flex-1 min-w-0">
+                              <div className="flex justify-between items-center mb-0.5">
+                                <span className="text-xs font-semibold text-zinc-700 truncate">{cat}</span>
+                                <span className="text-xs font-bold text-zinc-800">₹{amt.toLocaleString()}</span>
+                              </div>
+                              <div className="w-full bg-zinc-100 rounded-full h-1.5"><div className="bg-rose-500 h-1.5 rounded-full" style={{ width: `${pct}%` }} /></div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  {monthExpenses.map(expense => {
+                    const meta = getCategoryMeta(expense.category);
+                    const displayName = expense.category === 'Other' && expense.custom_name ? expense.custom_name : expense.category;
+                    return (
+                      <div key={expense.id} className="bg-white p-3.5 rounded-2xl border border-zinc-100 shadow-sm flex items-center gap-3">
+                        <div className={`w-10 h-10 rounded-xl bg-${meta.color}-50 flex items-center justify-center flex-shrink-0`}>
+                          <Icon name={meta.icon} className={`w-5 h-5 text-${meta.color}-500`} />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="font-bold text-zinc-800 text-sm truncate">{displayName}</p>
+                          <p className="text-[10px] text-zinc-400">{expense.date}{expense.notes ? ` · ${expense.notes}` : ''}</p>
+                        </div>
+                        <div className="text-right flex-shrink-0">
+                          <p className="font-bold text-rose-600 text-sm">₹{expense.amount.toLocaleString()}</p>
+                          <div className="flex gap-1 mt-1">
+                            <button onClick={() => { setEditingExpenseId(expense.id); setExpenseForm({ category: expense.category, custom_name: expense.custom_name || '', amount: expense.amount, date: expense.date, notes: expense.notes || '' }); setShowExpenseForm(true); }}
+                              className="p-1 text-zinc-400 hover:text-zinc-600"><Icon name="edit" className="w-3.5 h-3.5" /></button>
+                            <button onClick={() => showConfirm('Delete Expense', 'Are you sure?', () => { DB.deleteExpense(expense.id); showToast('Deleted', 'success'); })}
+                              className="p-1 text-zinc-400 hover:text-rose-600"><Icon name="trash" className="w-3.5 h-3.5" /></button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {monthExpenses.length === 0 && (
+                    <div className="bg-white p-8 rounded-2xl border border-zinc-100 shadow-sm text-center">
+                      <Icon name="wallet" className="w-10 h-10 text-zinc-300 mx-auto mb-2" />
+                      <p className="text-sm text-zinc-400 font-semibold">No expenses for {formatMonth(expenseMonth)}</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+              );
+            })();
+
+          case 'reports':
+            return (
+              <div key="reports" className="space-y-4 anim-fadeInRight">
+                <div className="flex items-center gap-3 mb-6">
+                  <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
+                  <h2 className="text-xl font-bold">Monthly Reports</h2>
+                </div>
+                <div className="grid grid-cols-2 gap-3 mb-6">
+                  <button onClick={exportToExcel} className="bg-emerald-600 text-white p-4 rounded-2xl shadow-sm flex flex-col items-center gap-2 active:scale-95 transition-transform">
+                    <Icon name="file-down" className="w-8 h-8" /><span className="font-bold text-sm">Export Excel</span>
+                  </button>
+                  <button onClick={exportToPDF} className="bg-rose-600 text-white p-4 rounded-2xl shadow-sm flex flex-col items-center gap-2 active:scale-95 transition-transform">
+                    <Icon name="download" className="w-8 h-8" /><span className="font-bold text-sm">Export PDF</span>
+                  </button>
+                </div>
+                <div className="bg-white rounded-3xl border border-zinc-100 shadow-sm overflow-hidden">
+                  <div className="p-4 border-b border-zinc-100 bg-zinc-50 flex justify-between items-center">
+                    <h3 className="font-bold text-zinc-900">Payment Summary</h3>
+                    <span className="text-xs font-bold text-rose-600 bg-rose-50 px-2 py-1 rounded-full">₹{totalPending.toLocaleString()} Pending</span>
+                  </div>
+                  <div className="divide-y divide-zinc-100">
+                    {activeTenants.map(tenant => {
+                      const pending = tenant.total_rent - tenant.paid_rent;
+                      return (
+                        <div key={tenant.id} className="p-4 flex justify-between items-center">
+                          <div><p className="font-bold text-zinc-900 text-sm">{tenant.name}</p><p className="text-xs text-zinc-500">Room {tenant.room_number}</p></div>
+                          <div className="text-right">
+                            <p className={`font-bold text-sm ${pending > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>{pending > 0 ? `₹${pending} Pending` : 'Fully Paid'}</p>
+                            <p className="text-[10px] text-zinc-500">Billed: ₹{tenant.total_rent} | Paid: ₹{tenant.paid_rent}</p>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {activeTenants.length === 0 && <div className="p-8 text-center text-zinc-500 text-sm">No active tenants found.</div>}
+                  </div>
+                </div>
+              </div>
+            );
+
+          case 'alerts':
+            return (
+              <div key="alerts" className="space-y-6 anim-fadeInRight">
+                <div className="flex items-center gap-3 mb-2">
+                  <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
+                  <h2 className="text-2xl font-bold">Alerts & Actions</h2>
+                </div>
+                <div className="bg-rose-600 text-white p-6 rounded-3xl shadow-lg">
+                  <h3 className="text-base font-bold mb-2 flex items-center gap-2"><Icon name="calendar" className="w-5 h-5" /> Monthly Billing</h3>
+                  <p className="text-rose-100 text-xs mb-2">Rent is auto-generated on the 1st of each month for all active tenants.</p>
+                  {DB.getLastRentGenMonth() && <p className="text-rose-200 text-[10px] mb-3">Last generated: {formatMonth(DB.getLastRentGenMonth())}</p>}
+                  <button onClick={generateMonthlyRent} disabled={submitting} className="w-full bg-white text-rose-900 py-3 rounded-xl font-bold active:scale-95 transition-transform flex justify-center items-center gap-2 text-sm disabled:opacity-50">
+                    {submitting ? <Icon name="loader" className="w-5 h-5 anim-spin" /> : <Icon name="check-circle" className="w-5 h-5" />} Generate Rent Manually
+                  </button>
+                </div>
+                <div className="bg-white rounded-3xl border border-zinc-100 shadow-sm overflow-hidden">
+                  <div className="p-5 border-b border-zinc-100 bg-zinc-50 flex justify-between items-center">
+                    <h3 className="font-bold text-zinc-900 text-base flex items-center gap-2"><Icon name="bell-ring" className="w-5 h-5 text-rose-500" /> Overdue Rent</h3>
+                  </div>
+                  <div className="divide-y divide-zinc-100">
+                    {activeTenants.filter(t => t.total_rent - t.paid_rent > 0).map(tenant => {
+                      const pending = tenant.total_rent - tenant.paid_rent;
+                      const od = getOverdueDays(tenant);
+                      return (
+                        <div key={tenant.id} className="p-5 flex justify-between items-center">
+                          <div>
+                            <p className="font-bold text-zinc-900 text-sm">{tenant.name}</p>
+                            <p className="text-xs text-zinc-500">Room {tenant.room_number} • Bed {tenant.bed_number}</p>
+                            <p className="text-rose-600 font-bold text-xs mt-1">₹{pending} Due</p>
+                            {od > 0 && <p className="text-rose-700 font-bold text-[10px] mt-0.5 bg-rose-50 inline-block px-2 py-0.5 rounded-full">{od} days overdue</p>}
+                          </div>
+                          <button onClick={() => sendWhatsApp(tenant)} className="bg-emerald-50 text-emerald-600 p-3 rounded-full active:scale-95 transition-transform"><Icon name="message-circle" className="w-5 h-5" /></button>
+                        </div>
+                      );
+                    })}
+                    {activeTenants.filter(t => t.total_rent - t.paid_rent > 0).length === 0 && <div className="p-8 text-center text-zinc-500 text-sm">No pending payments! 🎉</div>}
+                  </div>
+                </div>
+              </div>
+            );
+
+          case 'add':
+            return (
+              <div key="add" className="space-y-6 anim-fadeInUp">
+                <div className="flex items-center gap-3">
+                  <button onClick={() => { resetTenantForm(); goBack(); }} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
+                  <h2 className="text-xl font-bold">{formData.id ? 'Edit Tenant' : 'New Tenant'}</h2>
+                </div>
+                <form onSubmit={handleAddTenant} className="space-y-4">
+                  <div className="space-y-4 bg-white p-6 rounded-3xl shadow-sm border border-zinc-100">
+                    <div className="space-y-1">
+                      <label className="text-xs font-bold text-zinc-500 uppercase ml-1">Full Name</label>
+                      <input required type="text" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} />
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Phone</label><input required type="tel" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none" value={formData.phone} onChange={e => setFormData({...formData, phone: e.target.value})} /></div>
+                      <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Joining Date</label><input required type="date" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none" value={formData.joining_date} onChange={e => setFormData({...formData, joining_date: e.target.value})} /></div>
+                    </div>
+                    <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Emergency Contact No.</label><input type="tel" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none" value={formData.emergency_contact} onChange={e => setFormData({...formData, emergency_contact: e.target.value})} /></div>
+                    <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Address</label><textarea required className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none min-h-[80px]" value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} /></div>
+                    <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Govt ID Proof</label><input required type="text" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none" value={formData.id_proof} onChange={e => setFormData({...formData, id_proof: e.target.value})} /></div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Room</label>
+                        <select required className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none" value={formData.room_number} onChange={e => setFormData({...formData, room_number: e.target.value, bed_number: getFirstAvailableBed(e.target.value, formData.id)})}>
+                          {rooms.map(r => <option key={r.id} value={r.room_number}>Room {r.room_number}</option>)}
+                        </select>
+                      </div>
+                      <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Bed</label>
+                        <select required className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none" value={formData.bed_number} onChange={e => setFormData({...formData, bed_number: parseInt(e.target.value)})}>
+                          {availableBeds.map(b => <option key={b} value={b}>Bed {b}</option>)}
+                          {availableBeds.length === 0 && <option value="">Full</option>}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Monthly Rent (₹)</label>
+                        <input required type="number" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={formData.monthly_rent} onChange={e => {
+                          const val = parseFloat(e.target.value);
+                          setFormData({...formData, monthly_rent: val, ...(!formData.id ? { total_rent: val } : {})});
+                        }} />
+                      </div>
+                      {formData.id && <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Total Billed (₹)</label><input required type="number" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={formData.total_rent} onChange={e => setFormData({...formData, total_rent: parseFloat(e.target.value)})} /></div>}
+                    </div>
+                    <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Additional Notes</label><textarea className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none min-h-[60px]" value={formData.notes} onChange={e => setFormData({...formData, notes: e.target.value})} /></div>
+                  </div>
+                  <button type="submit" disabled={availableBeds.length === 0 || submitting} className="w-full bg-rose-600 text-white py-4 rounded-2xl font-bold shadow-lg shadow-rose-200 active:scale-95 transition-transform disabled:opacity-50 disabled:active:scale-100 flex items-center justify-center gap-2">
+                    {submitting && <Icon name="loader" className="w-5 h-5 anim-spin" />}
+                    {formData.id ? 'Update Tenant' : 'Confirm Registration'}
+                  </button>
+                </form>
+              </div>
+            );
+
+          case 'settings':
+            return (
+              <div key="settings" className="space-y-4 anim-fadeInRight">
+                <div className="flex items-center gap-3 mb-4">
+                  <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
+                  <h2 className="text-xl font-bold">Settings</h2>
+                </div>
+
+                <div className="bg-white rounded-3xl border border-zinc-100 shadow-sm overflow-hidden">
+                  <div className="p-4 border-b border-zinc-100 bg-zinc-50"><h3 className="font-bold text-zinc-900 text-sm flex items-center gap-2"><Icon name="database" className="w-4 h-4 text-blue-600" /> Backup & Restore</h3></div>
+                  <div className="p-4 space-y-3">
+                    <button onClick={handleBackup} className="w-full bg-blue-600 text-white py-3 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 active:scale-95 transition-transform"><Icon name="save" className="w-4 h-4" /> Export Backup</button>
+                    <button onClick={() => fileInputRef.current?.click()} className="w-full bg-zinc-100 text-zinc-700 py-3 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 active:scale-95 transition-transform"><Icon name="upload" className="w-4 h-4" /> Import Backup</button>
+                    <input type="file" accept=".json" ref={fileInputRef} onChange={handleRestore} className="hidden" />
+                    {localStorage.getItem('hostel_last_backup') && <p className="text-[10px] text-zinc-400 text-center">Last backup: {localStorage.getItem('hostel_last_backup')}</p>}
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-3xl border border-zinc-100 shadow-sm overflow-hidden">
+                  <div className="p-4 border-b border-zinc-100 bg-zinc-50"><h3 className="font-bold text-zinc-900 text-sm flex items-center gap-2"><Icon name="shield" className="w-4 h-4 text-rose-600" /> PIN Lock</h3></div>
+                  <div className="p-4 space-y-3">
+                    {DB.getPin() ? (
+                      <>
+                        <p className="text-sm text-zinc-600 flex items-center gap-2"><Icon name="lock" className="w-4 h-4 text-emerald-600" /> PIN is active</p>
+                        <div className="flex gap-2">
+                          <button onClick={() => setShowPinSetup(true)} className="flex-1 bg-zinc-100 text-zinc-700 py-3 rounded-2xl font-bold text-sm active:scale-95 transition-transform">Change PIN</button>
+                          <button onClick={handleRemovePin} className="flex-1 bg-rose-50 text-rose-600 py-3 rounded-2xl font-bold text-sm active:scale-95 transition-transform">Remove PIN</button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-sm text-zinc-500">No PIN set. Add a PIN to protect your data.</p>
+                        <button onClick={() => setShowPinSetup(true)} className="w-full bg-rose-600 text-white py-3 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 active:scale-95 transition-transform"><Icon name="key" className="w-4 h-4" /> Set PIN</button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-3xl border border-zinc-100 shadow-sm overflow-hidden">
+                  <div className="p-4 border-b border-zinc-100 bg-zinc-50"><h3 className="font-bold text-zinc-900 text-sm flex items-center gap-2"><Icon name="clock" className="w-4 h-4 text-amber-600" /> Due Date Config</h3></div>
+                  <div className="p-4">
+                    <label className="text-xs font-bold text-zinc-500 uppercase ml-1">Rent due on day of each month</label>
+                    <div className="flex gap-2 mt-2">
+                      <input type="number" min="1" max="28" className="flex-1 bg-zinc-50 border-none rounded-xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none text-lg font-bold" defaultValue={DB.getDueDay()} id="dueDayInput" />
+                      <button onClick={() => {
+                        const v = parseInt(document.getElementById('dueDayInput').value);
+                        if (v >= 1 && v <= 28) { DB.setDueDay(v); showToast(`Due day set to ${v}th`, 'success'); fetchData(); }
+                        else showToast('Day must be 1-28', 'error');
+                      }} className="bg-rose-600 text-white px-6 rounded-xl font-bold text-sm active:scale-95 transition-transform">Save</button>
+                    </div>
+                  </div>
+                </div>
+
+                <button onClick={() => setView('history')} className="w-full bg-white rounded-3xl border border-zinc-100 shadow-sm p-4 flex items-center gap-3 active:scale-[0.98] transition-transform">
+                  <div className="bg-zinc-100 p-2.5 rounded-xl"><Icon name="user-minus" className="w-5 h-5 text-zinc-600" /></div>
+                  <div className="flex-1 text-left"><p className="font-bold text-zinc-900 text-sm">Checkout History</p><p className="text-xs text-zinc-500">View past tenants</p></div>
+                  <Icon name="chevron-right" className="w-5 h-5 text-zinc-400" />
+                </button>
+
+                <div className="bg-white rounded-3xl border border-zinc-100 shadow-sm overflow-hidden">
+                  <div className="p-4 border-b border-zinc-100 bg-zinc-50"><h3 className="font-bold text-zinc-900 text-sm flex items-center gap-2"><Icon name="edit" className="w-4 h-4 text-purple-600" /> Hostel Branding</h3></div>
+                  <div className="p-4 space-y-3">
+                    <div className="space-y-1"><label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Hostel Name</label><input type="text" className="w-full bg-zinc-50 border-none rounded-xl py-2.5 px-3 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={brandingForm.name} onChange={e => setBrandingForm({...brandingForm, name: e.target.value})} /></div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1"><label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Short Name</label><input type="text" className="w-full bg-zinc-50 border-none rounded-xl py-2.5 px-3 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={brandingForm.shortName} onChange={e => setBrandingForm({...brandingForm, shortName: e.target.value})} /></div>
+                      <div className="space-y-1"><label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Subtitle</label><input type="text" className="w-full bg-zinc-50 border-none rounded-xl py-2.5 px-3 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={brandingForm.subtitle} onChange={e => setBrandingForm({...brandingForm, subtitle: e.target.value})} /></div>
+                    </div>
+                    <div className="space-y-1"><label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Address</label><input type="text" className="w-full bg-zinc-50 border-none rounded-xl py-2.5 px-3 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={brandingForm.address} onChange={e => setBrandingForm({...brandingForm, address: e.target.value})} /></div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1"><label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Phone</label><input type="text" className="w-full bg-zinc-50 border-none rounded-xl py-2.5 px-3 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={brandingForm.phone} onChange={e => setBrandingForm({...brandingForm, phone: e.target.value})} /></div>
+                      <div className="space-y-1"><label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Email</label><input type="text" className="w-full bg-zinc-50 border-none rounded-xl py-2.5 px-3 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={brandingForm.email} onChange={e => setBrandingForm({...brandingForm, email: e.target.value})} /></div>
+                    </div>
+                    <div className="flex gap-2">
+                      <button onClick={() => handleSaveBranding(brandingForm)} className="flex-1 bg-rose-600 text-white py-3 rounded-2xl font-bold text-sm active:scale-95 transition-transform">Save Branding</button>
+                      <button onClick={() => { const d = {...DEFAULT_BRANDING}; setBrandingForm(d); handleSaveBranding(d); }} className="bg-zinc-100 text-zinc-600 py-3 px-4 rounded-2xl font-bold text-sm active:scale-95 transition-transform"><Icon name="refresh-cw" className="w-4 h-4" /></button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+
+          case 'history':
+            return (
+              <div key="history" className="space-y-4 anim-fadeInRight">
+                <div className="flex items-center gap-3 mb-4">
+                  <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
+                  <h2 className="text-xl font-bold">Checkout History</h2>
+                </div>
+                {(() => {
+                  const inactiveTenants = tenants.filter(t => t.status === 'inactive').sort((a, b) => (b.checkout_date || '').localeCompare(a.checkout_date || ''));
+                  return inactiveTenants.length === 0 ? (
+                    <div className="py-16 text-center"><Icon name="user-minus" className="w-12 h-12 text-zinc-300 mx-auto mb-3" /><p className="text-zinc-500 font-medium">No checkout history</p><p className="text-zinc-400 text-xs mt-1">Checked-out tenants will appear here</p></div>
+                  ) : (
+                    <div className="space-y-3">
+                      {inactiveTenants.map(t => {
+                        const outstanding = Math.max(0, t.total_rent - t.paid_rent);
+                        return (
+                          <div key={t.id} onClick={() => { setHistoryTenant(t); setHistoryPayments(DB.getPayments(t.id)); setView('history_detail'); }} className="bg-white p-4 rounded-3xl border border-zinc-100 shadow-sm active:scale-[0.98] transition-transform cursor-pointer">
+                            <div className="flex justify-between items-start mb-2">
+                              <div>
+                                <h4 className="font-bold text-zinc-900 text-base">{t.name}</h4>
+                                <p className="text-zinc-500 text-xs mt-1">Was in Room {t.checkout_room || '?'}, Bed {t.checkout_bed || '?'}</p>
+                              </div>
+                              <span className={`px-2 py-1 rounded-full text-[10px] font-bold uppercase ${outstanding > 0 ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>{outstanding > 0 ? `₹${outstanding} Due` : 'Cleared'}</span>
+                            </div>
+                            <div className="flex items-center gap-3 text-xs text-zinc-400 mt-2">
+                              <span>{t.joining_date} → {t.checkout_date || '?'}</span>
+                              <span>Paid: ₹{t.paid_rent}/{t.total_rent}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </div>
+            );
+
+          case 'history_detail':
+            if (!historyTenant) return null;
+            return (
+              <div key="history_detail" className="space-y-4 anim-fadeInRight">
+                <div className="flex items-center gap-3 mb-4">
+                  <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
+                  <h2 className="text-xl font-bold">Past Tenant</h2>
+                </div>
+                <div className="bg-white p-5 rounded-3xl border border-zinc-100 shadow-sm space-y-3">
+                  <h3 className="text-2xl font-bold text-zinc-900">{historyTenant.name}</h3>
+                  <div className="grid grid-cols-2 gap-3 text-sm">
+                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Phone</p><p className="text-zinc-700">{historyTenant.phone}</p></div>
+                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Room Was</p><p className="text-zinc-700">Room {historyTenant.checkout_room || '?'}, Bed {historyTenant.checkout_bed || '?'}</p></div>
+                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Joined</p><p className="text-zinc-700">{historyTenant.joining_date}</p></div>
+                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Checked Out</p><p className="text-zinc-700">{historyTenant.checkout_date || 'N/A'}</p></div>
+                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Total Billed</p><p className="text-zinc-700">₹{historyTenant.total_rent}</p></div>
+                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Total Paid</p><p className="text-zinc-700">₹{historyTenant.paid_rent}</p></div>
+                  </div>
+                  {historyTenant.total_rent - historyTenant.paid_rent > 0 && <p className="text-rose-600 font-bold text-sm bg-rose-50 p-3 rounded-xl text-center">Outstanding: ₹{(historyTenant.total_rent - historyTenant.paid_rent).toLocaleString()}</p>}
+                </div>
+                <div className="bg-white p-5 rounded-3xl border border-zinc-100 shadow-sm">
+                  <h4 className="font-bold text-zinc-900 mb-3 flex items-center gap-2"><Icon name="history" className="w-4 h-4" /> Payment History</h4>
+                  {historyPayments.length === 0 ? (
+                    <p className="text-sm text-zinc-500 text-center py-4">No payments recorded</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {historyPayments.map(p => (
+                        <div key={p.id} className="bg-zinc-50 p-3 rounded-xl border border-zinc-100 flex justify-between items-center">
+                          <div>
+                            <p className="font-bold text-sm text-zinc-800">₹{p.amount.toLocaleString()}</p>
+                            <p className="text-[10px] text-zinc-500">{p.rent_month ? formatMonth(p.rent_month) : 'No month'} • {p.method} • {p.date}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+
+          case 'chat':
+            return (
+              <div key="chat" className="anim-fadeInUp">
+                <div className="flex items-center gap-3 mb-4">
+                  <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
+                  <div>
+                    <h2 className="text-lg font-bold">Hostel Assistant</h2>
+                    <p className="text-[10px] text-zinc-400">Ask anything about your hostel data</p>
+                  </div>
+                </div>
+                <div className="space-y-3 pb-20">
+                  {chatMessages.length === 0 && (
+                    <div className="text-center py-8">
+                      <div className="bg-rose-50 w-16 h-16 rounded-3xl flex items-center justify-center mx-auto mb-4">
+                        <Icon name="message-circle" className="w-8 h-8 text-rose-500" />
+                      </div>
+                      <h3 className="font-bold text-zinc-700 mb-1">Hi! How can I help?</h3>
+                      <p className="text-xs text-zinc-400 mb-6">Ask me about payments, rooms, expenses or tenants</p>
+                      <div className="flex flex-wrap gap-2 justify-center px-4">
+                        {["Who hasn't paid this month?", "Empty beds available?", "Monthly profit?", "Total pending rent?", "Total expenses this month?", "How many tenants?"].map(q => (
+                          <button key={q} onClick={() => { setChatInput(q); }}
+                            className="bg-white border border-zinc-200 text-zinc-600 px-3 py-1.5 rounded-full text-[11px] font-medium active:scale-95 transition-transform">
+                            {q}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {chatMessages.map((msg, i) => (
+                    <div key={i}>
+                      <div className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                        <div className={`max-w-[85%] px-4 py-3 rounded-2xl text-sm whitespace-pre-wrap ${
+                          msg.role === 'user'
+                            ? 'bg-rose-600 text-white rounded-br-md'
+                            : 'bg-white border border-zinc-100 text-zinc-800 rounded-bl-md shadow-sm'
+                        }`}>
+                          {msg.text}
+                        </div>
+                      </div>
+                      {msg.suggestions && i === chatMessages.length - 1 && (
+                        <div className="flex flex-wrap gap-1.5 mt-2 ml-1">
+                          {msg.suggestions.map(s => (
+                            <button key={s} onClick={() => handleChatSend(s)}
+                              className="bg-rose-50 text-rose-600 border border-rose-200 px-2.5 py-1 rounded-full text-[10px] font-semibold active:scale-95 transition-transform">
+                              {s}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  <div ref={chatEndRef} />
+                </div>
+              </div>
+            );
+
+          default: return null;
+        }
+      };
+
+      return (
+        <div className="max-w-md mx-auto min-h-screen bg-[#F8F9FA] pb-28 relative overflow-x-hidden font-sans selection:bg-rose-100 selection:text-rose-900">
+          {/* Header */}
+          <header className="bg-[#F8F9FA]/80 backdrop-blur-xl fixed top-0 left-0 right-0 z-40 px-6 pb-2 max-w-md mx-auto" style={{ paddingTop: 'calc(env(safe-area-inset-top, 12px) + 8px)' }}>
+            <div className="flex justify-between items-center">
+              <h1 className="text-lg font-extrabold tracking-tight text-zinc-900">{hostelConfig.name}</h1>
+              <div className="flex items-center gap-2">
+                <button onClick={() => setView('chat')} className="bg-white p-2.5 rounded-2xl shadow-sm border border-zinc-100 text-rose-600 active:scale-90 transition-transform">
+                  <Icon name="message-circle" className="w-4 h-4" />
+                </button>
+                <div className="bg-white p-2.5 rounded-2xl shadow-sm border border-zinc-100 text-rose-600">
+                  <Icon name="bed" className="w-4 h-4" />
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <main className="px-4 relative z-10" style={{ paddingTop: 'calc(env(safe-area-inset-top, 12px) + 56px)' }}>
+            {renderView()}
+          </main>
+
+          {/* Room Details Modal */}
+          {selectedRoom !== null && (
+            <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 backdrop-blur-sm">
+              <div className="bg-white w-full max-w-md rounded-t-[2.5rem] p-8 pb-28 shadow-2xl max-h-[90vh] overflow-y-auto anim-slideUp">
+                <div className="flex justify-between items-center mb-6">
+                  <div>
+                    <h3 className="text-2xl font-bold">Room {selectedRoom.room_number}</h3>
+                    <p className="text-sm text-zinc-500">{selectedRoom.capacity} Beds Total</p>
+                  </div>
+                  <button onClick={() => setSelectedRoom(null)} className="p-2 bg-zinc-100 rounded-full"><Icon name="x" className="w-6 h-6" /></button>
+                </div>
+                <div className="space-y-3">
+                  {Array.from({ length: selectedRoom.capacity }).map((_, idx) => {
+                    const bedNum = idx + 1;
+                    const tenant = activeTenants.find(t => t.room_number.toString() === selectedRoom.room_number.toString() && t.bed_number === bedNum);
+                    return (
+                      <div key={bedNum} className={`flex items-center justify-between p-4 rounded-2xl border ${tenant ? 'bg-white border-rose-100 shadow-sm' : 'bg-zinc-50 border-zinc-100 border-dashed'}`}>
+                        <div className="flex items-center gap-4">
+                          <div className={`w-12 h-12 rounded-full flex items-center justify-center font-bold text-lg ${tenant ? 'bg-rose-100 text-rose-600' : 'bg-zinc-200 text-zinc-400'}`}>{bedNum}</div>
+                          <div>
+                            {tenant ? (<><p className="font-bold text-zinc-900 text-base">{tenant.name}</p><p className="text-xs text-zinc-500 flex items-center gap-1 mt-0.5"><Icon name="phone" className="w-3 h-3" /> {tenant.phone}</p></>) :
+                            (<><p className="font-bold text-zinc-400 text-base">Empty Bed</p><p className="text-xs text-zinc-400 mt-0.5">Available for booking</p></>)}
+                          </div>
+                        </div>
+                        {tenant ? (
+                          <button onClick={() => { setSelectedTenant(tenant); fetchPayments(tenant.id); setView('tenant_details'); setSelectedRoom(null); }} className="bg-rose-50 text-rose-600 px-4 py-2 rounded-xl text-sm font-bold active:scale-95 transition-transform">View</button>
+                        ) : (
+                          <button onClick={() => { resetTenantForm(); setFormData(prev => ({ ...prev, room_number: selectedRoom.room_number, bed_number: bedNum })); setView('add'); setSelectedRoom(null); }} className="bg-emerald-50 text-emerald-600 px-4 py-2 rounded-xl text-sm font-bold active:scale-95 transition-transform">Book</button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Payment Modal */}
+          {showPaymentModal && selectedTenant && (
+            <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
+              <div className="bg-white w-full max-w-sm rounded-3xl p-6 shadow-2xl anim-scaleIn">
+                <div className="flex justify-between items-center mb-6">
+                  <h3 className="text-xl font-bold">{editingPaymentId ? 'Edit Payment' : 'Record Payment'}</h3>
+                  <button onClick={() => { setShowPaymentModal(false); setEditingPaymentId(null); setPaymentForm({ amount: 0, date: new Date().toISOString().split('T')[0], method: 'cash', notes: '', rent_month: new Date().toISOString().slice(0, 7), rent_for_month: 0 }); }} className="p-2 bg-zinc-100 rounded-full"><Icon name="x" className="w-5 h-5" /></button>
+                </div>
+                <form onSubmit={handlePaymentSubmit} className="space-y-4">
+                  <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Rent for this Month (₹)</label><input required type="number" min="1" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none text-lg font-bold text-rose-700" value={paymentForm.rent_for_month || ''} onChange={e => setPaymentForm({...paymentForm, rent_for_month: parseFloat(e.target.value)})} /></div>
+                  {(() => {
+                    const rl = paymentForm.rent_for_month > 0 ? paymentForm.rent_for_month : selectedTenant.monthly_rent;
+                    const existingForMonth = paymentForm.rent_month ? DB.getPayments(selectedTenant.id).filter(p => p.rent_month === paymentForm.rent_month && p.id !== editingPaymentId).reduce((s, p) => s + p.amount, 0) : 0;
+                    const remaining = Math.max(0, rl - existingForMonth);
+                    return (
+                      <div className="space-y-1">
+                        <div className="flex justify-between items-center">
+                          <label className="text-xs font-bold text-zinc-500 uppercase ml-1">Amount Paid (₹)</label>
+                          {paymentForm.rent_month && <span className={`text-[10px] font-bold mr-1 ${remaining <= 0 ? 'text-rose-600' : 'text-emerald-600'}`}>{remaining <= 0 ? 'Fully paid' : `₹${remaining.toLocaleString()} remaining`}</span>}
+                        </div>
+                        <input required type="number" min="1" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none text-xl font-bold" value={paymentForm.amount || ''} onChange={e => setPaymentForm({...paymentForm, amount: parseFloat(e.target.value)})} />
+                        {paymentForm.amount > remaining && remaining > 0 && <p className="text-xs text-rose-600 font-medium mt-1 ml-1">Amount exceeds remaining balance (₹{remaining.toLocaleString()})</p>}
+                        {remaining <= 0 && existingForMonth > 0 && <p className="text-xs text-rose-600 font-medium mt-1 ml-1">This month's rent (₹{rl.toLocaleString()}) is already fully paid</p>}
+                      </div>
+                    );
+                  })()}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">For Month</label><input required type="month" className="w-full bg-zinc-50 border-none rounded-xl py-3 px-2 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={paymentForm.rent_month} onChange={e => setPaymentForm({...paymentForm, rent_month: e.target.value})} /></div>
+                    <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Date Paid</label><input required type="date" className="w-full bg-zinc-50 border-none rounded-xl py-3 px-2 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={paymentForm.date} onChange={e => setPaymentForm({...paymentForm, date: e.target.value})} /></div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Method</label>
+                      <select className="w-full bg-zinc-50 border-none rounded-xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none" value={paymentForm.method} onChange={e => setPaymentForm({...paymentForm, method: e.target.value})}>
+                        <option value="cash">Cash</option><option value="upi">UPI</option><option value="bank">Bank</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Notes (Optional)</label><input type="text" className="w-full bg-zinc-50 border-none rounded-xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none" placeholder="e.g. Paid partially" value={paymentForm.notes} onChange={e => setPaymentForm({...paymentForm, notes: e.target.value})} /></div>
+                  </div>
+                  <button type="submit" disabled={submitting} className="w-full bg-rose-600 text-white py-4 rounded-2xl font-bold shadow-lg shadow-rose-200 active:scale-95 transition-transform mt-2 disabled:opacity-50 disabled:active:scale-100 flex items-center justify-center gap-2">
+                    {submitting && <Icon name="loader" className="w-5 h-5 anim-spin" />} Save Payment
+                  </button>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* Toast Notifications */}
+          {showPinSetup && (
+            <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+              <div className="bg-zinc-900 rounded-3xl p-6 w-full max-w-xs shadow-2xl">
+                <div className="text-center mb-6">
+                  <div className="bg-rose-600/20 w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-3"><Icon name="key" className="w-8 h-8 text-rose-400" /></div>
+                  <h2 className="text-xl font-bold text-white mb-1">
+                    {pinSetupStep === 'enter' ? 'Enter New PIN' : 'Confirm PIN'}
+                  </h2>
+                  <p className="text-zinc-400 text-sm">
+                    {pinSetupStep === 'enter' ? 'Choose a 4-digit PIN' : 'Re-enter your PIN to confirm'}
+                  </p>
+                </div>
+                <div className="flex gap-3 justify-center mb-6">
+                  {[0,1,2,3].map(i => (
+                    <div key={i} className={`w-4 h-4 rounded-full border-2 transition-all ${i < pinSetupInput.length ? 'bg-rose-500 border-rose-500 scale-110' : 'border-zinc-600'}`} />
+                  ))}
+                </div>
+                <div className="grid grid-cols-3 gap-3 w-56 mx-auto">
+                  {[1,2,3,4,5,6,7,8,9,'',0,'del'].map((d, i) => (
+                    d === '' ? <div key={i} /> :
+                    d === 'del' ? (
+                      <button key={i} type="button" onPointerDown={(e) => { e.preventDefault(); setPinSetupInput(p => p.slice(0, -1)); }} className="aspect-square rounded-2xl bg-zinc-800 text-zinc-400 flex items-center justify-center text-lg font-bold active:bg-zinc-700 transition-colors select-none">
+                        <Icon name="arrow-left" className="w-5 h-5" />
+                      </button>
+                    ) : (
+                      <button key={i} type="button" onPointerDown={(e) => { e.preventDefault(); handlePinSetupDigit(d.toString()); }} className="aspect-square rounded-2xl bg-zinc-800 text-white flex items-center justify-center text-2xl font-bold active:bg-rose-600 transition-colors select-none">
+                        {d}
+                      </button>
+                    )
+                  ))}
+                </div>
+                <button onClick={closePinSetup} className="w-full mt-4 py-2.5 text-zinc-400 text-sm font-semibold rounded-2xl active:bg-zinc-800 transition-colors">Cancel</button>
+              </div>
+            </div>
+          )}
+
+          <div className="fixed top-4 right-4 z-[100] flex flex-col gap-2 max-w-xs pointer-events-none">
+            {toasts.map(toast => (
+              <div key={toast.id} className={`anim-slideInRight pointer-events-auto flex items-center gap-2 px-4 py-3 rounded-2xl shadow-lg text-sm font-medium backdrop-blur-md ${
+                toast.type === 'success' ? 'bg-emerald-600 text-white' :
+                toast.type === 'error' ? 'bg-rose-600 text-white' : 'bg-zinc-800 text-white'
+              }`}>
+                {toast.type === 'success' && <Icon name="check-circle" className="w-4 h-4 shrink-0" />}
+                {toast.type !== 'success' && <Icon name="alert-circle" className="w-4 h-4 shrink-0" />}
+                <span className="leading-tight">{toast.message}</span>
+                <button onClick={() => setToasts(prev => prev.filter(t => t.id !== toast.id))} className="ml-1 shrink-0 opacity-70 hover:opacity-100"><Icon name="x" className="w-3.5 h-3.5" /></button>
+              </div>
+            ))}
+          </div>
+
+          {/* Confirmation Dialog */}
+          {confirmDialog.open && (
+            <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
+              <div className="bg-white w-full max-w-xs rounded-3xl p-6 shadow-2xl text-center anim-scaleIn">
+                <div className="bg-rose-50 w-14 h-14 rounded-full flex items-center justify-center mx-auto mb-4"><Icon name="alert-circle" className="w-7 h-7 text-rose-600" /></div>
+                <h3 className="text-lg font-bold text-zinc-900 mb-2">{confirmDialog.title}</h3>
+                <p className="text-sm text-zinc-500 mb-6 leading-relaxed">{confirmDialog.message}</p>
+                <div className="flex gap-3">
+                  <button onClick={closeConfirm} className="flex-1 py-3 rounded-2xl border border-zinc-200 text-zinc-600 font-semibold text-sm active:scale-95 transition-transform">Cancel</button>
+                  <button onClick={() => { confirmDialog.onConfirm(); closeConfirm(); }} className="flex-1 py-3 rounded-2xl bg-rose-600 text-white font-semibold text-sm active:scale-95 transition-transform shadow-lg shadow-rose-200">Confirm</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Bottom Navigation */}
+          <div className="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-50 pointer-events-none">
+            {view === 'chat' && (
+              <div className="flex gap-2 px-4 py-2 bg-[#F8F9FA] border-t border-zinc-100 pointer-events-auto">
+                <input type="text" value={chatInput} onChange={e => setChatInput(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') handleChatSend(); }}
+                  placeholder="Ask a question..."
+                  className="flex-1 bg-white border border-zinc-200 rounded-2xl py-3 px-4 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500" />
+                <button onClick={() => handleChatSend()} disabled={!chatInput.trim()}
+                  className="bg-rose-600 text-white p-3 rounded-2xl active:scale-95 transition-transform disabled:opacity-40 pointer-events-auto">
+                  <Icon name="chevron-right" className="w-5 h-5" />
+                </button>
+              </div>
+            )}
+            <nav className="bg-white/90 backdrop-blur-xl border-t border-zinc-200/60 shadow-[0_-4px_20px_rgb(0,0,0,0.04)] px-4 pt-3 flex justify-between items-center pointer-events-auto" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 8px) + 10px)' }}>
+              <button onClick={() => setView('dashboard')} className={`flex flex-col items-center gap-1 transition-all min-w-[3.5rem] ${view === 'dashboard' ? 'text-rose-600 scale-105' : 'text-zinc-400 hover:text-zinc-600'}`}>
+                <Icon name="layout-dashboard" className="w-6 h-6" /><span className="text-[10px] font-semibold">Home</span>
+              </button>
+              <button onClick={() => setView('rooms')} className={`flex flex-col items-center gap-1 transition-all min-w-[3.5rem] ${view === 'rooms' ? 'text-rose-600 scale-105' : 'text-zinc-400 hover:text-zinc-600'}`}>
+                <Icon name="bed" className="w-6 h-6" /><span className="text-[10px] font-semibold">Rooms</span>
+              </button>
+              <button onClick={() => { resetTenantForm(); setView('add'); }} className="bg-rose-600 text-white p-4 rounded-2xl shadow-lg shadow-rose-200 active:scale-95 transition-transform">
+                <Icon name="plus" className="w-7 h-7" />
+              </button>
+              <button onClick={() => setView('tenants')} className={`flex flex-col items-center gap-1 transition-all min-w-[3.5rem] ${view === 'tenants' ? 'text-rose-600 scale-105' : 'text-zinc-400 hover:text-zinc-600'}`}>
+                <Icon name="users" className="w-6 h-6" /><span className="text-[10px] font-semibold">Tenants</span>
+              </button>
+              <button onClick={() => setView('settings')} className={`flex flex-col items-center gap-1 transition-all min-w-[3.5rem] ${view === 'settings' || view === 'history' || view === 'history_detail' ? 'text-rose-600 scale-105' : 'text-zinc-400 hover:text-zinc-600'}`}>
+                <Icon name="settings" className="w-6 h-6" /><span className="text-[10px] font-semibold">Settings</span>
+              </button>
+            </nav>
+          </div>
+        </div>
+      );
+    }
+
+    /* ── Mount ────────────────────────────────────────────────────── */
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
