@@ -171,6 +171,9 @@
       'wallet': '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2.5"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
       'trending-up': '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
       'trending-down': '<polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/>',
+      'log-out': '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',
+      'arrow-right': '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+      'rotate-ccw': '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
     };
 
     function Icon({ name, className = "w-5 h-5", ...props }) {
@@ -180,6 +183,29 @@
           className={className} dangerouslySetInnerHTML={{ __html: ICONS[name] || '' }} {...props} />
       );
     }
+
+    /* ── Helpers ───────────────────────────────────────────────────── */
+    const formatTenantCode = (id) => id ? `SSB-${String(id).padStart(4, '0')}` : 'SSB-0000';
+    const calcProrataRent = (monthlyRent, dateStr) => {
+      const rent = parseFloat(monthlyRent) || 0;
+      if (!dateStr || rent <= 0) return rent;
+      const parts = dateStr.split('-').map(Number);
+      if (parts.length !== 3) return rent;
+      const [y, m, d] = parts;
+      const daysInMonth = new Date(y, m, 0).getDate();
+      const remainingDays = Math.max(1, daysInMonth - d + 1);
+      return Math.round((rent * remainingDays) / daysInMonth);
+    };
+    const calcUnusedRentRefund = (monthlyRent, leftDateStr) => {
+      const rent = parseFloat(monthlyRent) || 0;
+      if (!leftDateStr || rent <= 0) return 0;
+      const parts = leftDateStr.split('-').map(Number);
+      if (parts.length !== 3) return 0;
+      const [y, m, d] = parts;
+      const daysInMonth = new Date(y, m, 0).getDate();
+      const unusedDays = Math.max(0, daysInMonth - d);
+      return Math.round((rent * unusedDays) / daysInMonth);
+    };
 
     /* ── localStorage Database Layer ───────────────────────────────── */
     const DB = {
@@ -193,14 +219,94 @@
       },
 
       init() {
-        if (localStorage.getItem('hostel_initialized')) return;
-        const rooms = [];
-        for (let i = 1; i <= 25; i++) rooms.push({ id: i, room_number: i.toString(), capacity: 4 });
-        this._set('rooms', rooms);
-        localStorage.setItem('hostel_rooms_seq', '25');
-        localStorage.setItem('hostel_tenants_seq', '0');
-        localStorage.setItem('hostel_payments_seq', '0');
-        localStorage.setItem('hostel_initialized', 'true');
+        if (!localStorage.getItem('hostel_initialized')) {
+          const rooms = [];
+          for (let i = 1; i <= 25; i++) rooms.push({ id: i, room_number: i.toString(), capacity: 4 });
+          this._set('rooms', rooms);
+          localStorage.setItem('hostel_rooms_seq', '25');
+          localStorage.setItem('hostel_tenants_seq', '0');
+          localStorage.setItem('hostel_payments_seq', '0');
+          localStorage.setItem('hostel_refunds_seq', '0');
+          localStorage.setItem('hostel_logs_seq', '0');
+          localStorage.setItem('hostel_initialized', 'true');
+        }
+        this.initLogs();
+      },
+
+      /* ── Activity Logs ─────────────────────────────────────────── */
+      initLogs() {
+        if (localStorage.getItem('hostel_logs_initialized')) return;
+        const existingLogs = this._get('logs');
+        if (existingLogs.length === 0) {
+          const tenants = this._get('tenants');
+          const payments = this._get('payments');
+          const logs = [];
+          let seq = 0;
+          tenants.forEach(t => {
+            const code = t.tenant_code || formatTenantCode(t.id);
+            if (t.joining_date) {
+              logs.push({
+                id: ++seq, type: 'join', date: t.joining_date, tenant_id: t.id,
+                tenant_code: code, tenant_name: t.name,
+                summary: `Joined Room ${t.status === 'active' ? t.room_number : (t.checkout_room || '?')}, Bed ${t.status === 'active' ? t.bed_number : (t.checkout_bed || '?')}`,
+                details: `Rent: ₹${(t.monthly_rent || 0).toLocaleString()}${t.security_deposit ? ` • Deposit: ₹${t.security_deposit.toLocaleString()}` : ''}`,
+                amount: t.first_month_rent || t.monthly_rent || 0,
+              });
+            }
+            if (t.status === 'inactive' && t.checkout_date) {
+              logs.push({
+                id: ++seq, type: 'checkout', date: t.checkout_date, tenant_id: t.id,
+                tenant_code: code, tenant_name: t.name,
+                summary: `Left Room ${t.checkout_room || '?'}, Bed ${t.checkout_bed || '?'}`,
+                details: `Paid: ₹${(t.paid_rent || 0).toLocaleString()} / Billed: ₹${(t.total_rent || 0).toLocaleString()}`,
+                amount: Math.max(0, (t.total_rent || 0) - (t.paid_rent || 0)),
+              });
+            }
+          });
+          payments.forEach(p => {
+            const t = tenants.find(x => x.id === p.tenant_id);
+            const code = t ? (t.tenant_code || formatTenantCode(t.id)) : formatTenantCode(p.tenant_id);
+            logs.push({
+              id: ++seq, type: 'payment', date: p.date || new Date().toISOString().split('T')[0],
+              tenant_id: p.tenant_id, tenant_code: code, tenant_name: t ? t.name : 'Unknown Tenant',
+              summary: `Paid ₹${(p.amount || 0).toLocaleString()} (${String(p.method || 'cash').toUpperCase()})`,
+              details: `${p.rent_month ? `For ${p.rent_month}` : 'Rent payment'}${p.notes ? ` • ${p.notes}` : ''}`,
+              amount: p.amount || 0, ref_id: p.id,
+            });
+          });
+          this._set('logs', logs);
+          localStorage.setItem('hostel_logs_seq', seq.toString());
+        }
+        localStorage.setItem('hostel_logs_initialized', 'true');
+      },
+      addLog(entry) {
+        const logs = this._get('logs');
+        const id = this._nextId('logs');
+        logs.push({
+          id,
+          type: entry.type,
+          date: entry.date || new Date().toISOString().split('T')[0],
+          created_at: new Date().toISOString(),
+          tenant_id: entry.tenant_id || null,
+          tenant_code: entry.tenant_code || (entry.tenant_id ? formatTenantCode(entry.tenant_id) : ''),
+          tenant_name: entry.tenant_name || '',
+          summary: entry.summary || '',
+          details: entry.details || '',
+          amount: entry.amount || 0,
+          ref_id: entry.ref_id || null,
+        });
+        this._set('logs', logs);
+        return id;
+      },
+      getLogs(filterType = 'all', month = '') {
+        return this._get('logs')
+          .filter(l => (filterType === 'all' || l.type === filterType) && (!month || (l.date && l.date.startsWith(month))))
+          .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.id - a.id);
+      },
+      getTenantLogs(tenantId) {
+        return this._get('logs')
+          .filter(l => l.tenant_id === tenantId)
+          .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.id - a.id);
       },
 
       getRooms() {
@@ -239,8 +345,15 @@
       },
 
       getTenants() {
-        return this._get('tenants').sort((a, b) => {
-          const d = parseInt(a.room_number) - parseInt(b.room_number);
+        return this._get('tenants').map(t => ({
+          ...t,
+          tenant_code: t.tenant_code || formatTenantCode(t.id),
+          id_type: t.id_type || 'Aadhaar',
+          billing_cycle: t.billing_cycle || 'calendar',
+          security_deposit: parseFloat(t.security_deposit) || 0,
+          first_month_rent: t.first_month_rent !== undefined ? parseFloat(t.first_month_rent) : (parseFloat(t.monthly_rent) || 0),
+        })).sort((a, b) => {
+          const d = (parseInt(a.room_number) || 9999) - (parseInt(b.room_number) || 9999);
           return d !== 0 ? d : a.bed_number - b.bed_number;
         });
       },
@@ -249,14 +362,29 @@
         if (tenants.some(t => t.room_number === data.room_number && t.bed_number === data.bed_number && t.status === 'active'))
           throw new Error('Bed already occupied');
         const id = this._nextId('tenants');
-        tenants.push({
-          id, name: data.name, phone: data.phone, emergency_contact: data.emergency_contact || '',
+        const tenantCode = formatTenantCode(id);
+        const monthlyRent = parseFloat(data.monthly_rent) || 0;
+        const firstMonthRent = data.first_month_rent !== undefined && data.first_month_rent !== '' ? (parseFloat(data.first_month_rent) || 0) : monthlyRent;
+        const deposit = parseFloat(data.security_deposit) || 0;
+        const newTenant = {
+          id, tenant_code: tenantCode, name: data.name, phone: data.phone, emergency_contact: data.emergency_contact || '',
           joining_date: data.joining_date, address: data.address,
-          id_proof: data.id_proof, room_number: data.room_number, bed_number: data.bed_number,
-          monthly_rent: data.monthly_rent, total_rent: data.total_rent !== undefined ? data.total_rent : data.monthly_rent,
+          id_type: data.id_type || 'Aadhaar', id_proof: data.id_proof,
+          room_number: data.room_number, bed_number: data.bed_number,
+          billing_cycle: data.billing_cycle || 'calendar',
+          monthly_rent: monthlyRent, first_month_rent: firstMonthRent,
+          total_rent: firstMonthRent, security_deposit: deposit,
+          notice_date: data.notice_date || '',
           paid_rent: 0, status: 'active', notes: data.notes || ''
-        });
+        };
+        tenants.push(newTenant);
         this._set('tenants', tenants);
+        this.addLog({
+          type: 'join', date: data.joining_date, tenant_id: id, tenant_code: tenantCode, tenant_name: data.name,
+          summary: `Joined Room ${data.room_number}, Bed ${data.bed_number}`,
+          details: `Rent: ₹${monthlyRent.toLocaleString()} (1st mo: ₹${firstMonthRent.toLocaleString()})${deposit > 0 ? ` • Deposit: ₹${deposit.toLocaleString()}` : ''} • ${newTenant.billing_cycle === 'joining' ? 'Joining-date cycle' : 'Calendar cycle'}`,
+          amount: firstMonthRent,
+        });
         return id;
       },
       updateTenant(id, data) {
@@ -265,27 +393,125 @@
           throw new Error('Bed already occupied by another tenant');
         const idx = tenants.findIndex(t => t.id === id);
         if (idx === -1) throw new Error('Tenant not found');
-        const keep = { id: tenants[idx].id, paid_rent: tenants[idx].paid_rent, status: tenants[idx].status };
-        tenants[idx] = { ...tenants[idx], ...data, ...keep };
+        const old = tenants[idx];
+        const code = old.tenant_code || formatTenantCode(old.id);
+        const keep = { id: old.id, tenant_code: code, paid_rent: old.paid_rent, status: old.status };
+        const updated = {
+          ...old, ...data, ...keep,
+          monthly_rent: parseFloat(data.monthly_rent) || 0,
+          total_rent: data.total_rent !== undefined ? (parseFloat(data.total_rent) || 0) : old.total_rent,
+          security_deposit: data.security_deposit !== undefined ? (parseFloat(data.security_deposit) || 0) : (old.security_deposit || 0),
+          first_month_rent: data.first_month_rent !== undefined && data.first_month_rent !== '' ? (parseFloat(data.first_month_rent) || 0) : (old.first_month_rent || parseFloat(data.monthly_rent) || 0),
+        };
+        tenants[idx] = updated;
         this._set('tenants', tenants);
+        if (old.status === 'active' && (String(old.room_number) !== String(updated.room_number) || Number(old.bed_number) !== Number(updated.bed_number))) {
+          this.addLog({
+            type: 'move', date: new Date().toISOString().split('T')[0], tenant_id: id, tenant_code: code, tenant_name: updated.name,
+            summary: `Moved R${old.room_number}-B${old.bed_number} → R${updated.room_number}-B${updated.bed_number}`,
+            details: `Rent: ₹${updated.monthly_rent.toLocaleString()}/month`,
+          });
+        }
       },
-      checkoutTenant(id) {
+      checkoutTenant(id, settlement = {}) {
         const tenants = this._get('tenants');
         const idx = tenants.findIndex(t => t.id === id);
-        if (idx !== -1) {
-          tenants[idx].status = 'inactive';
-          tenants[idx].checkout_date = new Date().toISOString().split('T')[0];
-          tenants[idx].checkout_room = tenants[idx].room_number;
-          tenants[idx].checkout_bed = tenants[idx].bed_number;
-          tenants[idx].room_number = 'CHECKED_OUT';
-          tenants[idx].bed_number = 0;
-        }
+        if (idx === -1) return null;
+        const t = tenants[idx];
+        const code = t.tenant_code || formatTenantCode(t.id);
+        const leftDate = settlement.checkout_date || new Date().toISOString().split('T')[0];
+        const reason = settlement.checkout_reason || '';
+        const notes = settlement.checkout_notes || '';
+        const oldRoom = t.room_number;
+        const oldBed = t.bed_number;
+        t.status = 'inactive';
+        t.checkout_date = leftDate;
+        t.checkout_room = oldRoom;
+        t.checkout_bed = oldBed;
+        t.checkout_reason = reason;
+        t.checkout_notes = notes;
+        t.settlement = {
+          deposit_held: settlement.deposit_held || 0,
+          pending_rent: settlement.pending_rent || 0,
+          unused_rent_refund: settlement.unused_rent_refund || 0,
+          deductions: settlement.deductions || 0,
+          net_settlement: settlement.net_settlement || 0,
+          refund_recorded: !!(settlement.record_refund && settlement.net_settlement > 0),
+        };
+        t.notice_date = '';
+        t.room_number = 'CHECKED_OUT';
+        t.bed_number = 0;
         this._set('tenants', tenants);
+
+        this.addLog({
+          type: 'checkout', date: leftDate, tenant_id: id, tenant_code: code, tenant_name: t.name,
+          summary: `Left Room ${oldRoom}, Bed ${oldBed}`,
+          details: `${reason ? reason + ' • ' : ''}Deposit: ₹${(settlement.deposit_held || 0).toLocaleString()} • Pending: ₹${(settlement.pending_rent || 0).toLocaleString()}${settlement.deductions ? ` • Deductions: ₹${settlement.deductions.toLocaleString()}` : ''}${notes ? ` • ${notes}` : ''}`,
+          amount: Math.abs(settlement.net_settlement || 0),
+        });
+
+        if (settlement.record_refund && settlement.net_settlement > 0) {
+          const totalRefund = settlement.net_settlement;
+          const depositAvailable = Math.max(0, (settlement.deposit_held || 0) - (settlement.deductions || 0));
+          const depositRefund = Math.min(totalRefund, depositAvailable);
+          const rentRefund = Math.max(0, totalRefund - depositRefund);
+          this.addRefund({
+            tenant_id: id, tenant_name: t.name, tenant_code: code,
+            amount: totalRefund, rent_refund_amount: rentRefund, deposit_refund_amount: depositRefund,
+            date: leftDate, method: settlement.refund_method || 'cash',
+            reason: 'Checkout Settlement Refund', notes: reason || notes,
+          });
+        }
+        return t;
       },
       generateRent() {
         const tenants = this._get('tenants');
-        tenants.forEach(t => { if (t.status === 'active') t.total_rent += t.monthly_rent; });
+        tenants.forEach(t => { if (t.status === 'active') t.total_rent += (parseFloat(t.monthly_rent) || 0); });
         this._set('tenants', tenants);
+      },
+
+      /* ── Refunds ───────────────────────────────────────────────── */
+      getRefunds(month) {
+        const list = this._get('refunds');
+        const filtered = month ? list.filter(r => r.date && r.date.startsWith(month)) : list;
+        return filtered.sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.id - a.id);
+      },
+      getTenantRefunds(tenantId) {
+        return this._get('refunds').filter(r => r.tenant_id === tenantId)
+          .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.id - a.id);
+      },
+      addRefund(data) {
+        const amount = parseFloat(data.amount) || 0;
+        if (amount <= 0) throw new Error('Enter a valid refund amount');
+        const rentPart = Math.max(0, Math.min(amount, parseFloat(data.rent_refund_amount) || 0));
+        const depositPart = data.deposit_refund_amount !== undefined ? Math.max(0, parseFloat(data.deposit_refund_amount) || 0) : Math.max(0, amount - rentPart);
+        const refunds = this._get('refunds');
+        const id = this._nextId('refunds');
+        const code = data.tenant_code || formatTenantCode(data.tenant_id);
+        const rec = {
+          id, tenant_id: data.tenant_id, tenant_name: data.tenant_name || '', tenant_code: code,
+          amount, rent_refund_amount: rentPart, deposit_refund_amount: depositPart,
+          date: data.date || new Date().toISOString().split('T')[0],
+          method: data.method || 'cash', reason: data.reason || 'Refund', notes: data.notes || '',
+        };
+        refunds.push(rec);
+        this._set('refunds', refunds);
+        this.addLog({
+          type: 'refund', date: rec.date, tenant_id: rec.tenant_id, tenant_code: code, tenant_name: rec.tenant_name,
+          summary: `Refunded ₹${amount.toLocaleString()} (${rec.method.toUpperCase()})`,
+          details: `${rec.reason} • Rent: ₹${rentPart.toLocaleString()}, Deposit: ₹${depositPart.toLocaleString()}${rec.notes ? ` • ${rec.notes}` : ''}`,
+          amount, ref_id: id,
+        });
+        return id;
+      },
+      deleteRefund(id) {
+        const refunds = this._get('refunds');
+        const idx = refunds.findIndex(r => r.id === id);
+        if (idx === -1) throw new Error('Refund not found');
+        refunds.splice(idx, 1);
+        this._set('refunds', refunds);
+        const logs = this._get('logs').filter(l => !(l.type === 'refund' && l.ref_id === id));
+        this._set('logs', logs);
       },
 
       getPayments(tenantId) {
@@ -301,7 +527,19 @@
         this._set('payments', payments);
         const tenants = this._get('tenants');
         const idx = tenants.findIndex(t => t.id === tenantId);
-        if (idx !== -1) { tenants[idx].paid_rent += data.amount; this._set('tenants', tenants); }
+        let tName = 'Tenant', tCode = formatTenantCode(tenantId);
+        if (idx !== -1) {
+          tenants[idx].paid_rent += data.amount;
+          tName = tenants[idx].name;
+          tCode = tenants[idx].tenant_code || tCode;
+          this._set('tenants', tenants);
+        }
+        this.addLog({
+          type: 'payment', date: data.date, tenant_id: tenantId, tenant_code: tCode, tenant_name: tName,
+          summary: `Paid ₹${data.amount.toLocaleString()} (${String(data.method || 'cash').toUpperCase()})`,
+          details: `${data.rent_month ? `For ${data.rent_month}` : 'Rent payment'}${data.notes ? ` • ${data.notes}` : ''}`,
+          amount: data.amount, ref_id: id,
+        });
         return id;
       },
       updatePayment(paymentId, data) {
@@ -317,6 +555,15 @@
         const tenants = this._get('tenants');
         const tIdx = tenants.findIndex(t => t.id === tid);
         if (tIdx !== -1) { tenants[tIdx].paid_rent += diff; this._set('tenants', tenants); }
+        const logs = this._get('logs');
+        const lIdx = logs.findIndex(l => l.type === 'payment' && l.ref_id === paymentId);
+        if (lIdx !== -1) {
+          logs[lIdx].date = data.date;
+          logs[lIdx].amount = data.amount;
+          logs[lIdx].summary = `Paid ₹${data.amount.toLocaleString()} (${String(data.method || 'cash').toUpperCase()})`;
+          logs[lIdx].details = `${data.rent_month ? `For ${data.rent_month}` : 'Rent payment'}${data.notes ? ` • ${data.notes}` : ''}`;
+          this._set('logs', logs);
+        }
       },
       deletePayment(paymentId) {
         const payments = this._get('payments');
@@ -328,6 +575,8 @@
         const tenants = this._get('tenants');
         const tIdx = tenants.findIndex(t => t.id === p.tenant_id);
         if (tIdx !== -1) { tenants[tIdx].paid_rent -= p.amount; this._set('tenants', tenants); }
+        const logs = this._get('logs').filter(l => !(l.type === 'payment' && l.ref_id === paymentId));
+        this._set('logs', logs);
       },
 
       getAllPayments() { return this._get('payments'); },
@@ -382,6 +631,23 @@
       deleteExpense(id) {
         const expenses = this._get('expenses');
         this._set('expenses', expenses.filter(e => e.id !== id));
+      },
+
+      /* Exact cash-basis monthly profit/loss by actual payment/expense/refund date */
+      getMonthlyCashSummary(monthKey) {
+        const payments = this._get('payments').filter(p => p.date && p.date.startsWith(monthKey));
+        const expenses = this._get('expenses').filter(e => e.date && e.date.startsWith(monthKey));
+        const refunds = this._get('refunds').filter(r => r.date && r.date.startsWith(monthKey));
+        const cashCollected = payments.reduce((s, p) => s + (parseFloat(p.amount) || 0), 0);
+        const totalExpenses = expenses.reduce((s, e) => s + (parseFloat(e.amount) || 0), 0);
+        const rentRefunds = refunds.reduce((s, r) => s + (parseFloat(r.rent_refund_amount) || 0), 0);
+        const depositRefunds = refunds.reduce((s, r) => s + (parseFloat(r.deposit_refund_amount) || 0), 0);
+        const totalRefunds = refunds.reduce((s, r) => s + (parseFloat(r.amount) || 0), 0);
+        const netProfit = cashCollected - totalExpenses - rentRefunds;
+        return {
+          cashCollected, totalExpenses, rentRefunds, depositRefunds, totalRefunds, netProfit,
+          paymentCount: payments.length, expenseCount: expenses.length, refundCount: refunds.length,
+        };
       },
 
       getStats() {
@@ -440,14 +706,33 @@
       const [formData, setFormData] = useState({
         name: '', phone: '', emergency_contact: '',
         joining_date: new Date().toISOString().split('T')[0],
-        address: '', id_proof: '', room_number: '1', bed_number: 1,
-        monthly_rent: 5000, total_rent: 5000, notes: ''
+        address: '', id_type: 'Aadhaar', id_proof: '', room_number: '1', bed_number: 1,
+        billing_cycle: 'calendar', monthly_rent: 5000, first_month_rent: 5000, total_rent: 5000,
+        security_deposit: 0, notice_date: '', notes: ''
       });
 
       const [paymentForm, setPaymentForm] = useState({
         amount: 0, date: new Date().toISOString().split('T')[0], method: 'cash', notes: '', rent_month: new Date().toISOString().slice(0, 7), rent_for_month: 0
       });
       const [editingPaymentId, setEditingPaymentId] = useState(null);
+
+      const [showCheckoutModal, setShowCheckoutModal] = useState(false);
+      const [checkoutForm, setCheckoutForm] = useState({
+        checkout_date: new Date().toISOString().split('T')[0],
+        checkout_reason: 'Completed Studies',
+        checkout_notes: '',
+        unused_rent_refund: 0,
+        deductions: 0,
+        refund_method: 'cash',
+        record_refund: true,
+      });
+
+      const [showRefundModal, setShowRefundModal] = useState(false);
+      const [refundForm, setRefundForm] = useState({
+        amount: '', rent_refund_amount: '', deposit_refund_amount: '',
+        date: new Date().toISOString().split('T')[0], method: 'cash',
+        reason: 'Mid-month rent return', notes: '',
+      });
 
       const [toasts, setToasts] = useState([]);
       const toastIdRef = useRef(0);
@@ -475,8 +760,14 @@
       const [pinSetupStep, setPinSetupStep] = useState('enter');
       const [historyTenant, setHistoryTenant] = useState(null);
       const [historyPayments, setHistoryPayments] = useState([]);
+      const [historyTab, setHistoryTab] = useState('logs');
+      const [logFilter, setLogFilter] = useState('all');
+      const [logMonth, setLogMonth] = useState('');
+      const [logSearch, setLogSearch] = useState('');
       const [brandingForm, setBrandingForm] = useState(() => ({ ...(DB.getBranding() || DEFAULT_BRANDING) }));
+      const [profitMonth, setProfitMonth] = useState(new Date().toISOString().slice(0, 7));
       const [dashMonth, setDashMonth] = useState(new Date().toISOString().slice(0, 7));
+      const [reportMonth, setReportMonth] = useState(new Date().toISOString().slice(0, 7));
       const [expenseMonth, setExpenseMonth] = useState(new Date().toISOString().slice(0, 7));
       const [expenseForm, setExpenseForm] = useState({ category: 'Electricity', custom_name: '', amount: '', date: new Date().toISOString().split('T')[0], notes: '' });
       const [editingExpenseId, setEditingExpenseId] = useState(null);
@@ -564,9 +855,8 @@
         }
 
         if (q.match(/(total|how much).*(collect|receiv|revenue|income)/i)) {
-          const monthPay = allPayments.filter(p => p.rent_month === targetMonth);
-          const total = monthPay.reduce((s, p) => s + p.amount, 0);
-          return `Total collection for ${fmtMonth(targetMonth)}: ₹${total.toLocaleString()}`;
+          const sum = DB.getMonthlyCashSummary(targetMonth);
+          return `Total cash collected in ${fmtMonth(targetMonth)} (by payment date): ₹${sum.cashCollected.toLocaleString()} (${sum.paymentCount} payment${sum.paymentCount !== 1 ? 's' : ''})`;
         }
 
         if (q.match(/(empty|vacant|available|free).*(room|bed)/i) || q.match(/(room|bed).*(empty|vacant|available|free)/i)) {
@@ -618,11 +908,12 @@
         }
 
         if (q.match(/profit|loss|earning|margin/i)) {
-          const monthPay = allPayments.filter(p => p.rent_month === targetMonth);
-          const revenue = monthPay.reduce((s, p) => s + p.amount, 0);
-          const expenses = DB.getExpenses(targetMonth).reduce((s, e) => s + e.amount, 0);
-          const profit = revenue - expenses;
-          return `${fmtMonth(targetMonth)} Summary:\nRevenue: ₹${revenue.toLocaleString()}\nExpenses: ₹${expenses.toLocaleString()}\n${profit >= 0 ? 'Profit' : 'Loss'}: ₹${Math.abs(profit).toLocaleString()}`;
+          const sum = DB.getMonthlyCashSummary(targetMonth);
+          let txt = `${fmtMonth(targetMonth)} Cash Summary:\nCash Collected: ₹${sum.cashCollected.toLocaleString()}\nExpenses: ₹${sum.totalExpenses.toLocaleString()}`;
+          if (sum.rentRefunds > 0) txt += `\nRent Refunds: ₹${sum.rentRefunds.toLocaleString()}`;
+          txt += `\n${sum.netProfit >= 0 ? 'Profit' : 'Loss'}: ₹${Math.abs(sum.netProfit).toLocaleString()}`;
+          if (sum.depositRefunds > 0) txt += `\n(Deposits Returned: ₹${sum.depositRefunds.toLocaleString()})`;
+          return txt;
         }
 
         if (q.match(/(total|pending|due).*(rent|amount)/i)) {
@@ -764,8 +1055,9 @@
         setFormData({
           name: '', phone: '', emergency_contact: '',
           joining_date: new Date().toISOString().split('T')[0],
-          address: '', id_proof: '', room_number: roomNum, bed_number: getFirstAvailableBed(roomNum),
-          monthly_rent: 5000, total_rent: 5000, notes: ''
+          address: '', id_type: 'Aadhaar', id_proof: '', room_number: roomNum, bed_number: getFirstAvailableBed(roomNum),
+          billing_cycle: 'calendar', monthly_rent: 5000, first_month_rent: 5000, total_rent: 5000,
+          security_deposit: 0, notice_date: '', notes: ''
         });
       };
 
@@ -819,7 +1111,7 @@
         doc.setTextColor(225, 29, 72); doc.text("Billed To:", 14, 58);
         doc.setTextColor(24, 24, 27); doc.setFontSize(12); doc.text(tenant.name, 14, 66);
         doc.setFontSize(9); doc.setFont("helvetica", "normal"); doc.setTextColor(113, 113, 122);
-        doc.text(`Tenant ID: T-${tenant.id.toString().padStart(4, '0')}`, 14, 72);
+        doc.text(`Tenant ID: ${tenant.tenant_code || formatTenantCode(tenant.id)}`, 14, 72);
         doc.text(`Room ${tenant.room_number}, Bed ${tenant.bed_number}`, 14, 78);
         doc.text(`Phone: ${tenant.phone}`, 14, 84);
 
@@ -1058,10 +1350,105 @@
         });
       };
 
-      const handleCheckout = (id) => {
-        showConfirm('Checkout Tenant', 'Are you sure you want to checkout this tenant? They will be removed from the room.', () => {
-          try { DB.checkoutTenant(id); fetchData(); setView('tenants'); showToast('Tenant checked out', 'success'); }
-          catch (e) { showToast('Error checking out tenant', 'error'); }
+      const openCheckoutModal = (tenant) => {
+        setSelectedTenant(tenant);
+        const today = new Date().toISOString().split('T')[0];
+        setCheckoutForm({
+          checkout_date: tenant.notice_date || today,
+          checkout_reason: 'Completed Studies',
+          checkout_notes: '',
+          unused_rent_refund: 0,
+          deductions: 0,
+          refund_method: 'cash',
+          record_refund: true,
+        });
+        setShowCheckoutModal(true);
+      };
+
+      const handleCheckoutSubmit = (e) => {
+        e.preventDefault();
+        if (!selectedTenant || submitting) return;
+        const depositHeld = parseFloat(selectedTenant.security_deposit) || 0;
+        const pendingRent = Math.max(0, (selectedTenant.total_rent || 0) - (selectedTenant.paid_rent || 0));
+        const unusedRentRefund = Math.max(0, parseFloat(checkoutForm.unused_rent_refund) || 0);
+        const deductions = Math.max(0, parseFloat(checkoutForm.deductions) || 0);
+        const netSettlement = (depositHeld + unusedRentRefund) - (pendingRent + deductions);
+        setSubmitting(true);
+        try {
+          DB.checkoutTenant(selectedTenant.id, {
+            checkout_date: checkoutForm.checkout_date,
+            checkout_reason: checkoutForm.checkout_reason,
+            checkout_notes: checkoutForm.checkout_notes,
+            deposit_held: depositHeld,
+            pending_rent: pendingRent,
+            unused_rent_refund: unusedRentRefund,
+            deductions,
+            net_settlement: netSettlement,
+            refund_method: checkoutForm.refund_method,
+            record_refund: checkoutForm.record_refund && netSettlement > 0,
+          });
+          fetchData();
+          setShowCheckoutModal(false);
+          setSelectedTenant(null);
+          setView('tenants');
+          showToast(checkoutForm.record_refund && netSettlement > 0
+            ? `Checked out & refunded ₹${netSettlement.toLocaleString()}`
+            : 'Tenant checked out', 'success');
+        } catch (err) {
+          showToast(err.message || 'Error checking out tenant', 'error');
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      const openRefundModal = (tenant) => {
+        setSelectedTenant(tenant);
+        setRefundForm({
+          amount: '', rent_refund_amount: '', deposit_refund_amount: '',
+          date: new Date().toISOString().split('T')[0], method: 'cash',
+          reason: 'Mid-month rent return', notes: '',
+        });
+        setShowRefundModal(true);
+      };
+
+      const handleRefundSubmit = (e) => {
+        e.preventDefault();
+        if (!selectedTenant || submitting) return;
+        const rentPart = Math.max(0, parseFloat(refundForm.rent_refund_amount) || 0);
+        const depPart = Math.max(0, parseFloat(refundForm.deposit_refund_amount) || 0);
+        const total = rentPart + depPart;
+        if (total <= 0) { showToast('Enter rent refund and/or deposit refund amount', 'error'); return; }
+        setSubmitting(true);
+        try {
+          DB.addRefund({
+            tenant_id: selectedTenant.id,
+            tenant_name: selectedTenant.name,
+            tenant_code: selectedTenant.tenant_code || formatTenantCode(selectedTenant.id),
+            amount: total,
+            rent_refund_amount: rentPart,
+            deposit_refund_amount: depPart,
+            date: refundForm.date,
+            method: refundForm.method,
+            reason: refundForm.reason,
+            notes: refundForm.notes,
+          });
+          fetchData();
+          setShowRefundModal(false);
+          showToast(`Refund of ₹${total.toLocaleString()} recorded`, 'success');
+        } catch (err) {
+          showToast(err.message || 'Failed to record refund', 'error');
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      const handleDeleteRefund = (refundId) => {
+        showConfirm('Delete Refund', 'Remove this refund record and update monthly cash summary?', () => {
+          try {
+            DB.deleteRefund(refundId);
+            fetchData();
+            showToast('Refund deleted', 'success');
+          } catch (err) { showToast(err.message || 'Delete failed', 'error'); }
         });
       };
 
@@ -1157,20 +1544,33 @@
       }
 
       const activeTenants = tenants.filter(t => t.status === 'active');
+      const sq = searchQuery.trim().toLowerCase();
       const filteredTenants = activeTenants.filter(t =>
-        t.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        t.phone.includes(searchQuery) ||
-        t.room_number.toString().includes(searchQuery)
+        !sq ||
+        t.name.toLowerCase().includes(sq) ||
+        t.phone.includes(sq) ||
+        t.room_number.toString().includes(sq) ||
+        (t.tenant_code || formatTenantCode(t.id)).toLowerCase().includes(sq) ||
+        (t.id_proof || '').toLowerCase().includes(sq)
       );
       const monthlyRevenue = activeTenants.reduce((s, t) => s + (t.monthly_rent || 0), 0);
       const totalPending = activeTenants.reduce((s, t) => s + Math.max(0, t.total_rent - t.paid_rent), 0);
 
       const exportToExcel = () => {
-        const payData = activeTenants.map(t => ({
-          Name: t.name, Phone: t.phone, Room: t.room_number, Bed: t.bed_number,
-          'Monthly Rent': t.monthly_rent, 'Total Billed': t.total_rent,
-          'Paid Amount': t.paid_rent, 'Pending Balance': t.total_rent - t.paid_rent,
-          Status: t.paid_rent >= t.total_rent ? 'Paid' : 'Pending'
+        const payData = tenants.map(t => ({
+          'Tenant ID': t.tenant_code || formatTenantCode(t.id),
+          Name: t.name, Phone: t.phone, Status: t.status === 'active' ? 'Active' : 'Left',
+          Room: t.status === 'active' ? t.room_number : (t.checkout_room || ''),
+          Bed: t.status === 'active' ? t.bed_number : (t.checkout_bed || ''),
+          'ID Type': t.id_type || 'Aadhaar', 'Govt ID': t.id_proof || '',
+          'Joined Date': t.joining_date || '', 'Left Date': t.checkout_date || '',
+          'Billing Cycle': t.billing_cycle === 'joining' ? 'Joining Date' : 'Calendar Month',
+          'Monthly Rent': t.monthly_rent, '1st Month Rent': t.first_month_rent || t.monthly_rent,
+          'Security Deposit': t.security_deposit || 0,
+          'Total Billed': t.total_rent, 'Paid Amount': t.paid_rent,
+          'Pending Balance': Math.max(0, t.total_rent - t.paid_rent),
+          'Rent Status': t.paid_rent >= t.total_rent ? 'Paid' : 'Pending',
+          'Checkout Reason': t.checkout_reason || '',
         }));
         const allExpenses = DB.getExpenses();
         const expData = allExpenses.map(e => ({
@@ -1178,9 +1578,16 @@
           Name: e.category === 'Other' && e.custom_name ? e.custom_name : e.category,
           Amount: e.amount, Notes: e.notes || ''
         }));
+        const refData = DB.getRefunds().map(r => ({
+          Date: r.date, 'Tenant ID': r.tenant_code, Name: r.tenant_name,
+          'Total Refund': r.amount, 'Rent Refund': r.rent_refund_amount,
+          'Deposit Refund': r.deposit_refund_amount, Method: r.method,
+          Reason: r.reason || '', Notes: r.notes || ''
+        }));
         const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(payData), "Payments");
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(payData), "Tenants");
         XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(expData), "Expenses");
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(refData), "Refunds");
         const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
         const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
         shareOrDownload(blob, 'Sri_Sai_Balaji_Girls_Hostel_Report.xlsx', blob.type);
@@ -1188,13 +1595,17 @@
 
       const exportToPDF = () => {
         const doc = new jsPDF();
-        doc.text("Sri Sai Balaji Girls Hostel - Payments Report", 14, 15);
+        const cm = reportMonth || new Date().toISOString().slice(0, 7);
+        const cashSum = DB.getMonthlyCashSummary(cm);
+        doc.setFontSize(14);
+        doc.text(`Sri Sai Balaji Girls Hostel - Report (${formatMonth(cm)})`, 14, 15);
+        doc.setFontSize(10);
+        doc.text(`Cash Collected: Rs.${cashSum.cashCollected.toLocaleString()} | Expenses: Rs.${cashSum.totalExpenses.toLocaleString()} | Rent Refunds: Rs.${cashSum.rentRefunds.toLocaleString()} | ${cashSum.netProfit >= 0 ? 'Profit' : 'Loss'}: Rs.${Math.abs(cashSum.netProfit).toLocaleString()}`, 14, 22);
         doc.autoTable({
-          head: [['Name', 'Room', 'Monthly', 'Billed', 'Paid', 'Pending', 'Status']],
-          body: activeTenants.map(t => [t.name, t.room_number, t.monthly_rent.toString(), t.total_rent.toString(), t.paid_rent.toString(), (t.total_rent - t.paid_rent).toString(), t.paid_rent >= t.total_rent ? 'Paid' : 'Pending']),
-          startY: 20, styles: { fontSize: 9 },
+          head: [['ID', 'Name', 'Room', 'Monthly', 'Billed', 'Paid', 'Pending', 'Status']],
+          body: activeTenants.map(t => [t.tenant_code || formatTenantCode(t.id), t.name, t.room_number, t.monthly_rent.toString(), t.total_rent.toString(), t.paid_rent.toString(), Math.max(0, t.total_rent - t.paid_rent).toString(), t.paid_rent >= t.total_rent ? 'Paid' : 'Pending']),
+          startY: 28, styles: { fontSize: 8.5 },
         });
-        const cm = new Date().toISOString().slice(0, 7);
         const cmExpenses = DB.getExpenses(cm);
         if (cmExpenses.length > 0) {
           doc.addPage();
@@ -1204,8 +1615,17 @@
             body: cmExpenses.map(e => [e.date, e.category === 'Other' && e.custom_name ? e.custom_name : e.category, e.amount.toString(), e.notes || '']),
             startY: 20, styles: { fontSize: 9 },
           });
-          const totalExp = cmExpenses.reduce((s, e) => s + e.amount, 0);
-          doc.text(`Total Expenses: Rs.${totalExp.toLocaleString()}`, 14, doc.lastAutoTable.finalY + 10);
+          doc.text(`Total Expenses: Rs.${cashSum.totalExpenses.toLocaleString()}`, 14, doc.lastAutoTable.finalY + 10);
+        }
+        const cmRefunds = DB.getRefunds(cm);
+        if (cmRefunds.length > 0) {
+          doc.addPage();
+          doc.text(`Sri Sai Balaji Girls Hostel - Refunds (${formatMonth(cm)})`, 14, 15);
+          doc.autoTable({
+            head: [['Date', 'ID', 'Name', 'Total', 'Rent Part', 'Deposit Part', 'Reason']],
+            body: cmRefunds.map(r => [r.date, r.tenant_code, r.tenant_name, r.amount.toString(), r.rent_refund_amount.toString(), r.deposit_refund_amount.toString(), r.reason || '']),
+            startY: 20, styles: { fontSize: 8.5 },
+          });
         }
         const pdfBlob = doc.output('blob');
         shareOrDownload(pdfBlob, 'Sri_Sai_Balaji_Girls_Hostel_Report.pdf', 'application/pdf');
@@ -1232,14 +1652,16 @@
         if (!tenant.joining_date) return [];
         const allPayments = DB.getPayments(tenant.id);
         const start = new Date(tenant.joining_date);
-        const now = new Date();
+        const joinKey = tenant.joining_date.slice(0, 7);
+        const endRef = tenant.status === 'inactive' && tenant.checkout_date ? new Date(tenant.checkout_date) : new Date();
         const months = [];
         let d = new Date(start.getFullYear(), start.getMonth(), 1);
-        while (d <= now) {
+        while (d <= endRef) {
           const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
           const monthPayments = allPayments.filter(p => p.rent_month === key);
           const paid = monthPayments.reduce((s, p) => s + p.amount, 0);
-          const rentForMonth = monthPayments.length > 0 && monthPayments[0].rent_for_month > 0 ? monthPayments[0].rent_for_month : tenant.monthly_rent;
+          const defaultRent = (key === joinKey && tenant.first_month_rent !== undefined) ? tenant.first_month_rent : tenant.monthly_rent;
+          const rentForMonth = monthPayments.length > 0 && monthPayments[0].rent_for_month > 0 ? monthPayments[0].rent_for_month : defaultRent;
           months.push({ key, paid, rent: rentForMonth, status: paid >= rentForMonth ? 'paid' : paid > 0 ? 'partial' : 'unpaid' });
           d.setMonth(d.getMonth() + 1);
         }
@@ -1247,16 +1669,16 @@
       };
 
       const getRevenueChartData = () => {
-        const allPayments = DB.getAllPayments();
         const months = [];
         const now = new Date();
         for (let i = 5; i >= 0; i--) {
           const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
           const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
           const label = d.toLocaleString('default', { month: 'short' });
-          const collected = allPayments.filter(p => p.rent_month === key).reduce((s, p) => s + (p.amount || 0), 0);
-          const billed = activeTenants.filter(t => t.joining_date && t.joining_date.slice(0, 7) <= key).reduce((s, t) => s + (t.monthly_rent || 0), 0);
-          months.push({ key, label, collected, billed });
+          const cashSum = DB.getMonthlyCashSummary(key);
+          const collected = cashSum.cashCollected;
+          const expenses = cashSum.totalExpenses + cashSum.rentRefunds;
+          months.push({ key, label, collected, billed: expenses, profit: cashSum.netProfit });
         }
         const maxVal = Math.max(...months.map(m => Math.max(m.collected, m.billed)), 1);
         return { months, maxVal };
@@ -1420,6 +1842,17 @@
                   );
                 })()}
 
+                {(() => {
+                  const now = new Date();
+                  const profitMonths = [];
+                  for (let i = 0; i < 12; i++) {
+                    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+                    profitMonths.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+                  }
+                  const sum = DB.getMonthlyCashSummary(profitMonth);
+                  const isProfit = sum.netProfit >= 0;
+                  return (
+                    <>
                 <div className="grid grid-cols-2 gap-4">
                   <div className="bg-white p-5 rounded-[2rem] shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-zinc-100/60">
                     <div className="bg-blue-50 w-10 h-10 rounded-2xl flex items-center justify-center mb-3"><Icon name="users" className="w-5 h-5 text-blue-600" /></div>
@@ -1428,33 +1861,43 @@
                   </div>
                   <div className="bg-white p-5 rounded-[2rem] shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-zinc-100/60">
                     <div className="bg-emerald-50 w-10 h-10 rounded-2xl flex items-center justify-center mb-3"><Icon name="credit-card" className="w-5 h-5 text-emerald-600" /></div>
-                    <p className="text-zinc-400 text-[10px] font-bold uppercase tracking-wider mb-1">Monthly Rev.</p>
-                    <p className="text-xl font-extrabold text-zinc-900">₹{monthlyRevenue.toLocaleString()}</p>
+                    <p className="text-zinc-400 text-[10px] font-bold uppercase tracking-wider mb-1">Collected</p>
+                    <p className="text-xl font-extrabold text-zinc-900">₹{sum.cashCollected.toLocaleString()}</p>
+                    <p className="text-[10px] text-zinc-400 font-medium mt-0.5">of ₹{monthlyRevenue.toLocaleString()} expected</p>
                   </div>
                 </div>
 
-                {(() => {
-                  const cm = new Date().toISOString().slice(0, 7);
-                  const cmExpenses = DB.getExpenses(cm);
-                  const totalExpense = cmExpenses.reduce((s, e) => s + e.amount, 0);
-                  const profit = monthlyRevenue - totalExpense;
-                  const isProfit = profit >= 0;
-                  return (
-                    <div className={`p-4 rounded-2xl border ${isProfit ? 'bg-emerald-50 border-emerald-200' : 'bg-rose-50 border-rose-200'} flex items-center gap-3`}
-                      onClick={() => setView('expenses')}>
-                      <div className={`${isProfit ? 'bg-emerald-100' : 'bg-rose-100'} p-2.5 rounded-xl`}>
-                        <Icon name={isProfit ? 'trending-up' : 'trending-down'} className={`w-5 h-5 ${isProfit ? 'text-emerald-600' : 'text-rose-600'}`} />
+                <div className={`p-4 rounded-3xl border ${isProfit ? 'bg-emerald-50 border-emerald-200' : 'bg-rose-50 border-rose-200'} space-y-2.5`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className={`${isProfit ? 'bg-emerald-100' : 'bg-rose-100'} p-2 rounded-xl`}>
+                        <Icon name={isProfit ? 'trending-up' : 'trending-down'} className={`w-4 h-4 ${isProfit ? 'text-emerald-600' : 'text-rose-600'}`} />
                       </div>
-                      <div className="flex-1">
-                        <p className={`font-bold text-sm ${isProfit ? 'text-emerald-800' : 'text-rose-800'}`}>
-                          {formatMonth(cm)} {isProfit ? 'Profit' : 'Loss'}: ₹{Math.abs(profit).toLocaleString()}
-                        </p>
-                        <p className={`text-[10px] ${isProfit ? 'text-emerald-600' : 'text-rose-600'}`}>
-                          Rev: ₹{monthlyRevenue.toLocaleString()} − Exp: ₹{totalExpense.toLocaleString()}
+                      <div>
+                        <p className={`text-[10px] font-bold uppercase tracking-wider ${isProfit ? 'text-emerald-600' : 'text-rose-600'}`}>Monthly Cash {isProfit ? 'Profit' : 'Loss'}</p>
+                        <p className={`font-extrabold text-lg leading-tight ${isProfit ? 'text-emerald-800' : 'text-rose-800'}`}>
+                          {isProfit ? '+' : '−'}₹{Math.abs(sum.netProfit).toLocaleString()}
                         </p>
                       </div>
-                      <Icon name="chevron-right" className={`w-4 h-4 ${isProfit ? 'text-emerald-400' : 'text-rose-400'}`} />
                     </div>
+                    <select value={profitMonth} onChange={e => setProfitMonth(e.target.value)}
+                      className={`text-[11px] font-bold rounded-xl px-2.5 py-1.5 border-0 outline-none ${isProfit ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                      {profitMonths.map(m => <option key={m} value={m}>{formatMonth(m)}</option>)}
+                    </select>
+                  </div>
+                  <div className={`text-[11px] pt-2 border-t flex flex-wrap gap-x-3 gap-y-1 ${isProfit ? 'border-emerald-200/70 text-emerald-700' : 'border-rose-200/70 text-rose-700'}`}>
+                    <span>Cash In: <b>₹{sum.cashCollected.toLocaleString()}</b></span>
+                    <span>Expenses: <b>−₹{sum.totalExpenses.toLocaleString()}</b></span>
+                    {sum.rentRefunds > 0 && <span>Rent Refunds: <b>−₹{sum.rentRefunds.toLocaleString()}</b></span>}
+                  </div>
+                  {sum.depositRefunds > 0 && (
+                    <p className="text-[10px] text-zinc-500">Deposits returned in {formatMonth(profitMonth)}: ₹{sum.depositRefunds.toLocaleString()} (tracked separately)</p>
+                  )}
+                  <button onClick={() => { setExpenseMonth(profitMonth); setView('expenses'); }} className={`text-[11px] font-bold flex items-center gap-1 ${isProfit ? 'text-emerald-700' : 'text-rose-700'}`}>
+                    View Expenses &amp; Breakdown <Icon name="chevron-right" className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                    </>
                   );
                 })()}
 
@@ -1473,21 +1916,21 @@
                   const chart = getRevenueChartData();
                   return (
                     <div className="bg-white p-5 rounded-[2rem] shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-zinc-100/60">
-                      <h4 className="text-zinc-900 font-extrabold text-sm mb-4 flex items-center gap-2"><Icon name="bar-chart" className="w-4 h-4 text-rose-500" /> Revenue (Last 6 Months)</h4>
+                      <h4 className="text-zinc-900 font-extrabold text-sm mb-4 flex items-center gap-2"><Icon name="bar-chart" className="w-4 h-4 text-rose-500" /> Cash In vs Out (6 Months)</h4>
                       <div className="flex items-end gap-2 h-32">
                         {chart.months.map(m => (
                           <div key={m.key} className="flex-1 flex flex-col items-center gap-1">
-                            <div className="w-full relative" style={{ height: '100px' }}>
-                              <div className="absolute bottom-0 w-full bg-rose-100 rounded-t-lg" style={{ height: `${Math.max((m.billed / chart.maxVal) * 100, 2)}%` }} />
-                              <div className="absolute bottom-0 w-full bg-rose-500 rounded-t-lg" style={{ height: `${Math.max((m.collected / chart.maxVal) * 100, 2)}%` }} />
+                            <div className="w-full flex items-end justify-center gap-0.5" style={{ height: '100px' }}>
+                              <div className="w-1/2 bg-emerald-500 rounded-t-md" title={`Cash In: ₹${m.collected.toLocaleString()}`} style={{ height: `${Math.max((m.collected / chart.maxVal) * 100, m.collected > 0 ? 4 : 2)}%` }} />
+                              <div className="w-1/2 bg-rose-400 rounded-t-md" title={`Expenses/Refunds: ₹${m.billed.toLocaleString()}`} style={{ height: `${Math.max((m.billed / chart.maxVal) * 100, m.billed > 0 ? 4 : 2)}%` }} />
                             </div>
                             <span className="text-[9px] font-bold text-zinc-500">{m.label}</span>
                           </div>
                         ))}
                       </div>
                       <div className="flex items-center gap-4 mt-3 justify-center">
-                        <span className="flex items-center gap-1 text-[10px] text-zinc-500"><span className="w-2.5 h-2.5 bg-rose-500 rounded-sm inline-block" /> Collected</span>
-                        <span className="flex items-center gap-1 text-[10px] text-zinc-500"><span className="w-2.5 h-2.5 bg-rose-100 rounded-sm inline-block" /> Expected</span>
+                        <span className="flex items-center gap-1 text-[10px] text-zinc-500"><span className="w-2.5 h-2.5 bg-emerald-500 rounded-sm inline-block" /> Cash Collected</span>
+                        <span className="flex items-center gap-1 text-[10px] text-zinc-500"><span className="w-2.5 h-2.5 bg-rose-400 rounded-sm inline-block" /> Expenses &amp; Refunds</span>
                       </div>
                     </div>
                   );
@@ -1595,10 +2038,12 @@
                   {rooms.map(room => {
                     const rt = activeTenants.filter(t => t.room_number.toString() === room.room_number.toString());
                     const occ = rt.length;
+                    const leavingCount = rt.filter(t => !!t.notice_date).length;
                     const isFull = occ >= room.capacity;
                     const cc = isFull ? 'bg-rose-50 border-rose-200 text-rose-700' : occ > 0 ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-white border-zinc-100 text-zinc-400';
                     return (
-                      <button key={room.id} onClick={() => setSelectedRoom(room)} className={`aspect-square rounded-3xl flex flex-col items-center justify-center border-2 transition-all active:scale-95 ${cc}`}>
+                      <button key={room.id} onClick={() => setSelectedRoom(room)} className={`relative aspect-square rounded-3xl flex flex-col items-center justify-center border-2 transition-all active:scale-95 ${cc}`}>
+                        {leavingCount > 0 && <span className="absolute top-1.5 right-1.5 bg-amber-500 text-white text-[8px] font-bold px-1.5 py-0.5 rounded-full">{leavingCount} leaving</span>}
                         <span className="text-[10px] font-bold uppercase opacity-60">Room</span>
                         <span className="text-xl font-bold">{room.room_number}</span>
                         <span className="text-[10px] mt-1 font-medium">{occ}/{room.capacity} Filled</span>
@@ -1680,19 +2125,24 @@
                 <div className="flex items-center gap-3 mb-4">
                   <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
                   <h2 className="text-xl font-bold">Tenants</h2>
+                  <span className="ml-auto text-xs font-bold text-zinc-400 bg-zinc-100 px-2.5 py-1 rounded-full">{activeTenants.length} active</span>
                 </div>
                 <div className="relative mb-6">
                   <Icon name="search" className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-400 w-5 h-5" />
-                  <input type="text" placeholder="Search by name, phone, or room..." className="w-full bg-white border border-zinc-200 rounded-2xl py-3 pl-12 pr-4 focus:outline-none focus:ring-2 focus:ring-rose-500 transition-all" value={searchQuery} onChange={e => setSearchQuery(e.target.value)} />
+                  <input type="text" placeholder="Search name, SSB ID, phone, or room..." className="w-full bg-white border border-zinc-200 rounded-2xl py-3 pl-12 pr-4 focus:outline-none focus:ring-2 focus:ring-rose-500 transition-all text-sm" value={searchQuery} onChange={e => setSearchQuery(e.target.value)} />
                 </div>
                 <div className="space-y-3">
                   {filteredTenants.map(tenant => {
                     const od = getOverdueDays(tenant);
+                    const code = tenant.tenant_code || formatTenantCode(tenant.id);
                     return (
                     <div key={tenant.id} onClick={() => { setSelectedTenant(tenant); fetchPayments(tenant.id); setView('tenant_details'); }} className="bg-white p-4 rounded-3xl border border-zinc-100 shadow-sm active:scale-[0.98] transition-transform cursor-pointer">
                       <div className="flex justify-between items-start mb-2">
                         <div>
-                          <h4 className="font-bold text-zinc-900 text-base">{tenant.name}</h4>
+                          <div className="flex items-center gap-2">
+                            <h4 className="font-bold text-zinc-900 text-base">{tenant.name}</h4>
+                            <span className="text-[10px] font-bold bg-zinc-100 text-zinc-600 px-2 py-0.5 rounded-full">{code}</span>
+                          </div>
                           <p className="text-zinc-500 text-xs flex items-center gap-1 mt-1"><Icon name="bed" className="w-3 h-3" /> Room {tenant.room_number}, Bed {tenant.bed_number}</p>
                         </div>
                         <div className="flex flex-col items-end gap-1">
@@ -1700,18 +2150,20 @@
                             {tenant.paid_rent >= tenant.total_rent ? 'Paid' : 'Due'}
                           </div>
                           {od > 0 && <span className="text-[10px] font-bold text-rose-600">{od}d overdue</span>}
+                          {tenant.notice_date && <span className="text-[9px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-full">Leaving {tenant.notice_date}</span>}
                         </div>
                       </div>
-                      <div className="flex items-center gap-4 text-xs text-zinc-500 mt-3">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-500 mt-3">
                         <span className="flex items-center gap-1"><Icon name="phone" className="w-3 h-3" /> {tenant.phone}</span>
                         <span className="flex items-center gap-1"><Icon name="credit-card" className="w-3 h-3" /> ₹{tenant.paid_rent}/{tenant.total_rent}</span>
+                        {tenant.security_deposit > 0 && <span className="flex items-center gap-1 text-indigo-600 font-semibold"><Icon name="shield" className="w-3 h-3" /> Dep ₹{tenant.security_deposit.toLocaleString()}</span>}
                       </div>
                     </div>
                     );
                   })}
                   {filteredTenants.length === 0 && (
                     <div className="py-16 text-center">
-                      {searchQuery ? (<><Icon name="search" className="w-12 h-12 text-zinc-300 mx-auto mb-3" /><p className="text-zinc-500 font-medium">No results for "{searchQuery}"</p><p className="text-zinc-400 text-xs mt-1">Try a different name, phone, or room number</p></>) :
+                      {searchQuery ? (<><Icon name="search" className="w-12 h-12 text-zinc-300 mx-auto mb-3" /><p className="text-zinc-500 font-medium">No results for "{searchQuery}"</p><p className="text-zinc-400 text-xs mt-1">Try a different name, SSB ID, phone, or room number</p></>) :
                       (<><Icon name="user-plus" className="w-12 h-12 text-zinc-300 mx-auto mb-3" /><p className="text-zinc-500 font-medium">No tenants registered yet</p><p className="text-zinc-400 text-xs mt-1">Tap the + button to add your first tenant</p></>)}
                     </div>
                   )}
@@ -1721,27 +2173,45 @@
 
           case 'tenant_details':
             if (!selectedTenant) return null;
-            return (
+            return (() => {
+              const tCode = selectedTenant.tenant_code || formatTenantCode(selectedTenant.id);
+              const tRefunds = DB.getTenantRefunds(selectedTenant.id);
+              const tLogs = DB.getTenantLogs(selectedTenant.id);
+              const tPending = Math.max(0, (selectedTenant.total_rent || 0) - (selectedTenant.paid_rent || 0));
+              return (
               <div key="tenant_details" className="space-y-4 anim-fadeInRight">
-                <div className="flex items-center justify-between mb-4">
-                  <div className="flex items-center gap-3">
-                    <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
-                    <h2 className="text-xl font-bold">Tenant Profile</h2>
+                <div className="flex items-center justify-between mb-4 gap-2">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm shrink-0"><Icon name="arrow-left" className="w-5 h-5" /></button>
+                    <h2 className="text-xl font-bold truncate">Tenant Profile</h2>
                   </div>
-                  <div className="flex gap-2">
-                    <button onClick={() => { setFormData(selectedTenant); setView('add'); }} className="px-3 py-1.5 bg-rose-50 text-rose-600 rounded-full text-xs font-bold flex items-center gap-1"><Icon name="edit" className="w-3 h-3" /> Edit / Move</button>
-                    <button onClick={() => handleCheckout(selectedTenant.id)} className="p-2 bg-rose-50 text-rose-600 rounded-full"><Icon name="trash" className="w-4 h-4" /></button>
+                  <div className="flex gap-1.5 shrink-0">
+                    <button onClick={() => { setFormData(selectedTenant); setView('add'); }} className="px-3 py-1.5 bg-zinc-100 text-zinc-700 rounded-full text-xs font-bold flex items-center gap-1"><Icon name="edit" className="w-3 h-3" /> Edit</button>
+                    <button onClick={() => openCheckoutModal(selectedTenant)} className="px-3 py-1.5 bg-rose-600 text-white rounded-full text-xs font-bold flex items-center gap-1 shadow-sm"><Icon name="log-out" className="w-3 h-3" /> Check Out</button>
                   </div>
                 </div>
 
+                {selectedTenant.notice_date && (
+                  <div className="bg-amber-50 border border-amber-200 px-4 py-3 rounded-2xl flex items-center gap-2 text-amber-800 text-xs font-bold">
+                    <Icon name="clock" className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>Notice given — planned leaving date: {selectedTenant.notice_date}</span>
+                  </div>
+                )}
+
                 <div className="bg-white p-5 rounded-3xl border border-zinc-100 shadow-sm space-y-4">
                   <div>
-                    <h3 className="text-2xl font-bold text-zinc-900">{selectedTenant.name}</h3>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-2xl font-bold text-zinc-900">{selectedTenant.name}</h3>
+                      <span className="text-xs font-extrabold bg-rose-50 text-rose-700 px-2.5 py-1 rounded-full shrink-0">{tCode}</span>
+                    </div>
                     <p className="text-rose-600 font-medium flex items-center gap-1 text-sm mt-1"><Icon name="bed" className="w-4 h-4" /> Room {selectedTenant.room_number} • Bed {selectedTenant.bed_number}</p>
                   </div>
                   <div className="grid grid-cols-2 gap-4 pt-4 border-t border-zinc-100">
                     <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Phone</p><p className="text-sm font-medium text-zinc-700 flex items-center gap-1"><Icon name="phone" className="w-3 h-3" /> {selectedTenant.phone}</p></div>
                     <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Joined</p><p className="text-sm font-medium text-zinc-700 flex items-center gap-1"><Icon name="calendar" className="w-3 h-3" /> {selectedTenant.joining_date}</p></div>
+                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">{selectedTenant.id_type || 'Govt ID'}</p><p className="text-sm font-medium text-zinc-700 break-all">{selectedTenant.id_proof || '—'}</p></div>
+                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Billing Cycle</p><p className="text-sm font-medium text-zinc-700">{selectedTenant.billing_cycle === 'joining' ? 'Joining-date cycle' : 'Calendar (1st–end)'}</p></div>
+                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Security Deposit</p><p className="text-sm font-bold text-indigo-600">₹{(selectedTenant.security_deposit || 0).toLocaleString()}</p></div>
                     {selectedTenant.emergency_contact && <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Emergency</p><p className="text-sm font-medium text-zinc-700 flex items-center gap-1"><Icon name="activity" className="w-3 h-3 text-rose-500" /> {selectedTenant.emergency_contact}</p></div>}
                   </div>
                   <div className="pt-4 border-t border-zinc-100">
@@ -1751,18 +2221,24 @@
                   {selectedTenant.notes && <div className="pt-4 border-t border-zinc-100"><p className="text-[10px] font-bold text-zinc-400 uppercase mb-1">Notes</p><p className="text-sm text-zinc-600 flex items-start gap-1"><Icon name="file-text" className="w-4 h-4 shrink-0 mt-0.5" /> {selectedTenant.notes}</p></div>}
                 </div>
 
-                <div className="bg-rose-900 text-white p-5 rounded-3xl shadow-lg">
-                  <div className="flex justify-between items-end mb-4">
+                <div className="bg-rose-900 text-white p-5 rounded-3xl shadow-lg space-y-3">
+                  <div className="flex justify-between items-end gap-2">
                     <div>
                       <p className="text-rose-200 text-xs font-medium mb-1">Rent Progress</p>
                       <p className="text-2xl font-bold">₹{selectedTenant.paid_rent} <span className="text-sm text-rose-300 font-normal">/ ₹{selectedTenant.total_rent}</span></p>
+                      {tPending > 0 && <p className="text-rose-200 text-[11px] mt-0.5">Pending balance: ₹{tPending.toLocaleString()}</p>}
                     </div>
-                    <button onClick={() => { setEditingPaymentId(null); setPaymentForm({ amount: 0, date: new Date().toISOString().split('T')[0], method: 'cash', notes: '', rent_month: new Date().toISOString().slice(0, 7), rent_for_month: selectedTenant.monthly_rent }); setShowPaymentModal(true); }} className="bg-white text-rose-900 px-4 py-2 rounded-xl text-sm font-bold shadow-sm active:scale-95 transition-transform">
-                      Add Payment
-                    </button>
+                    <div className="flex flex-col gap-1.5">
+                      <button onClick={() => { setEditingPaymentId(null); setPaymentForm({ amount: 0, date: new Date().toISOString().split('T')[0], method: 'cash', notes: '', rent_month: new Date().toISOString().slice(0, 7), rent_for_month: selectedTenant.monthly_rent }); setShowPaymentModal(true); }} className="bg-white text-rose-900 px-3.5 py-2 rounded-xl text-xs font-bold shadow-sm active:scale-95 transition-transform">
+                        + Payment
+                      </button>
+                      <button onClick={() => openRefundModal(selectedTenant)} className="bg-white/15 border border-white/25 text-white px-3.5 py-1.5 rounded-xl text-[11px] font-bold active:scale-95 transition-transform">
+                        Return / Refund
+                      </button>
+                    </div>
                   </div>
                   <div className="w-full bg-rose-950 h-2 rounded-full overflow-hidden">
-                    <div className="bg-emerald-400 h-full transition-all duration-500" style={{ width: `${Math.min((selectedTenant.paid_rent / selectedTenant.total_rent) * 100, 100)}%` }} />
+                    <div className="bg-emerald-400 h-full transition-all duration-500" style={{ width: `${selectedTenant.total_rent > 0 ? Math.min((selectedTenant.paid_rent / selectedTenant.total_rent) * 100, 100) : 0}%` }} />
                   </div>
                 </div>
 
@@ -1773,31 +2249,34 @@
                     <div className="bg-white p-5 rounded-3xl border border-zinc-100 shadow-sm">
                       <h4 className="font-bold text-zinc-900 mb-3 flex items-center gap-2"><Icon name="calendar" className="w-4 h-4 text-rose-500" /> Month-wise Ledger</h4>
                       <div className="space-y-2 max-h-64 overflow-y-auto no-scrollbar">
-                        {ledger.slice().reverse().map(m => (
+                        {ledger.slice().reverse().map(m => {
+                          const bal = Math.max(0, m.rent - m.paid);
+                          return (
                           <div key={m.key} className={`flex items-center justify-between p-3 rounded-xl border ${m.status === 'paid' ? 'bg-emerald-50 border-emerald-100' : m.status === 'partial' ? 'bg-amber-50 border-amber-100' : 'bg-rose-50 border-rose-100'}`}>
                             <div>
                               <p className="font-bold text-sm text-zinc-800">{formatMonth(m.key)}</p>
-                              <p className="text-[10px] text-zinc-500">Rent: ₹{m.rent.toLocaleString()}</p>
+                              <p className="text-[10px] text-zinc-500">Due: ₹{m.rent.toLocaleString()}{bal > 0 ? ` • Bal: ₹${bal.toLocaleString()}` : ''}</p>
                             </div>
                             <div className="text-right">
                               <p className={`font-bold text-sm ${m.status === 'paid' ? 'text-emerald-700' : m.status === 'partial' ? 'text-amber-700' : 'text-rose-700'}`}>
                                 ₹{m.paid.toLocaleString()}
                               </p>
                               <span className={`text-[10px] font-bold uppercase ${m.status === 'paid' ? 'text-emerald-600' : m.status === 'partial' ? 'text-amber-600' : 'text-rose-600'}`}>
-                                {m.status === 'paid' ? 'Paid' : m.status === 'partial' ? 'Partial' : 'Unpaid'}
+                                {m.status === 'paid' ? 'Paid' : m.status === 'partial' ? 'Half / Partial' : 'Unpaid'}
                               </span>
                             </div>
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   );
                 })()}
 
                 <div className="bg-white p-5 rounded-3xl border border-zinc-100 shadow-sm">
-                  <h4 className="font-bold text-zinc-900 mb-4 flex items-center gap-2"><Icon name="history" className="w-4 h-4" /> Payment History</h4>
+                  <h4 className="font-bold text-zinc-900 mb-4 flex items-center gap-2"><Icon name="credit-card" className="w-4 h-4 text-emerald-600" /> Payment History</h4>
                   {payments.length === 0 ? (
-                    <div className="text-center py-8"><Icon name="inbox" className="w-10 h-10 text-zinc-300 mx-auto mb-2" /><p className="text-sm text-zinc-500">No payments recorded yet</p><p className="text-xs text-zinc-400 mt-1">Tap "Add Payment" above to record one</p></div>
+                    <div className="text-center py-8"><Icon name="inbox" className="w-10 h-10 text-zinc-300 mx-auto mb-2" /><p className="text-sm text-zinc-500">No payments recorded yet</p><p className="text-xs text-zinc-400 mt-1">Tap "+ Payment" above to record one</p></div>
                   ) : (
                     <div className="space-y-3">
                       {payments.map(payment => (
@@ -1823,7 +2302,7 @@
                                 {payment.rent_for_month > 0 && payment.rent_for_month !== selectedTenant.monthly_rent && <p className="text-xs text-rose-600 font-semibold">Month rent: ₹{payment.rent_for_month.toLocaleString()}</p>}
                                 <div className="flex items-center gap-2 mt-1">
                                   <span className="bg-white border border-zinc-200 text-zinc-600 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full">{payment.method}</span>
-                                  <span className="text-xs text-zinc-500">{payment.date}</span>
+                                  <span className="text-xs text-zinc-500">Paid on {payment.date}</span>
                                 </div>
                                 {payment.notes && <p className="text-xs text-zinc-500 mt-2 italic">"{payment.notes}"</p>}
                               </div>
@@ -1839,8 +2318,48 @@
                     </div>
                   )}
                 </div>
+
+                {tRefunds.length > 0 && (
+                  <div className="bg-white p-5 rounded-3xl border border-zinc-100 shadow-sm">
+                    <h4 className="font-bold text-zinc-900 mb-3 flex items-center gap-2"><Icon name="rotate-ccw" className="w-4 h-4 text-amber-600" /> Refunds Given</h4>
+                    <div className="space-y-2">
+                      {tRefunds.map(r => (
+                        <div key={r.id} className="bg-amber-50 border border-amber-100 rounded-2xl p-3 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-bold text-sm text-amber-900">₹{r.amount.toLocaleString()} <span className="text-[10px] font-semibold uppercase text-amber-600">({r.method})</span></p>
+                            <p className="text-[10px] text-amber-700">{r.date} • {r.reason}</p>
+                            <p className="text-[10px] text-zinc-500">Rent: ₹{r.rent_refund_amount.toLocaleString()} | Deposit: ₹{r.deposit_refund_amount.toLocaleString()}</p>
+                          </div>
+                          <button onClick={() => handleDeleteRefund(r.id)} className="p-2 text-rose-500 bg-white rounded-xl shrink-0"><Icon name="trash" className="w-3.5 h-3.5" /></button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {tLogs.length > 0 && (
+                  <div className="bg-white p-5 rounded-3xl border border-zinc-100 shadow-sm">
+                    <h4 className="font-bold text-zinc-900 mb-3 flex items-center gap-2"><Icon name="history" className="w-4 h-4 text-indigo-500" /> Activity Timeline</h4>
+                    <div className="space-y-2 max-h-56 overflow-y-auto no-scrollbar">
+                      {tLogs.map(log => {
+                        const dot = log.type === 'join' ? 'bg-emerald-500' : log.type === 'payment' ? 'bg-blue-500' : log.type === 'refund' ? 'bg-amber-500' : log.type === 'move' ? 'bg-purple-500' : 'bg-rose-500';
+                        return (
+                          <div key={log.id} className="flex gap-2.5 items-start py-1.5 border-b border-zinc-50 last:border-0">
+                            <span className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${dot}`} />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-bold text-zinc-800">{log.summary}</p>
+                              {log.details && <p className="text-[10px] text-zinc-500">{log.details}</p>}
+                            </div>
+                            <span className="text-[10px] text-zinc-400 shrink-0">{log.date}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
-            );
+              );
+            })();
 
           case 'expenses':
             return (() => {
@@ -2001,13 +2520,40 @@
             })();
 
           case 'reports':
-            return (
+            return (() => {
+              const now = new Date();
+              const rMonths = [];
+              for (let i = 0; i < 12; i++) {
+                const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+                rMonths.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+              }
+              const rSum = DB.getMonthlyCashSummary(reportMonth);
+              const rProfit = rSum.netProfit >= 0;
+              return (
               <div key="reports" className="space-y-4 anim-fadeInRight">
-                <div className="flex items-center gap-3 mb-6">
-                  <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
-                  <h2 className="text-xl font-bold">Monthly Reports</h2>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-3">
+                    <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
+                    <h2 className="text-xl font-bold">Monthly Reports</h2>
+                  </div>
+                  <select value={reportMonth} onChange={e => setReportMonth(e.target.value)}
+                    className="text-xs font-bold bg-indigo-50 text-indigo-700 border-0 rounded-xl px-3 py-1.5 outline-none">
+                    {rMonths.map(m => <option key={m} value={m}>{formatMonth(m)}</option>)}
+                  </select>
                 </div>
-                <div className="grid grid-cols-2 gap-3 mb-6">
+                <div className={`p-5 rounded-3xl border space-y-3 ${rProfit ? 'bg-emerald-50 border-emerald-200' : 'bg-rose-50 border-rose-200'}`}>
+                  <div className="flex items-center justify-between">
+                    <span className={`text-xs font-bold uppercase tracking-wider ${rProfit ? 'text-emerald-700' : 'text-rose-700'}`}>{formatMonth(reportMonth)} Cash {rProfit ? 'Profit' : 'Loss'}</span>
+                    <span className={`text-xl font-extrabold ${rProfit ? 'text-emerald-800' : 'text-rose-800'}`}>{rProfit ? '+' : '−'}₹{Math.abs(rSum.netProfit).toLocaleString()}</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div className="bg-white/80 rounded-xl p-2.5"><p className="text-[10px] text-zinc-500 uppercase font-bold">Cash Collected</p><p className="font-extrabold text-emerald-700">₹{rSum.cashCollected.toLocaleString()}</p><p className="text-[9px] text-zinc-400">{rSum.paymentCount} payment(s) by date</p></div>
+                    <div className="bg-white/80 rounded-xl p-2.5"><p className="text-[10px] text-zinc-500 uppercase font-bold">Expenses</p><p className="font-extrabold text-rose-600">₹{rSum.totalExpenses.toLocaleString()}</p><p className="text-[9px] text-zinc-400">{rSum.expenseCount} entry(s)</p></div>
+                    <div className="bg-white/80 rounded-xl p-2.5"><p className="text-[10px] text-zinc-500 uppercase font-bold">Rent Refunds</p><p className="font-extrabold text-amber-700">₹{rSum.rentRefunds.toLocaleString()}</p></div>
+                    <div className="bg-white/80 rounded-xl p-2.5"><p className="text-[10px] text-zinc-500 uppercase font-bold">Deposit Returns</p><p className="font-extrabold text-indigo-700">₹{rSum.depositRefunds.toLocaleString()}</p></div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3 mb-2">
                   <button onClick={exportToExcel} className="bg-emerald-600 text-white p-4 rounded-2xl shadow-sm flex flex-col items-center gap-2 active:scale-95 transition-transform">
                     <Icon name="file-down" className="w-8 h-8" /><span className="font-bold text-sm">Export Excel</span>
                   </button>
@@ -2022,10 +2568,10 @@
                   </div>
                   <div className="divide-y divide-zinc-100">
                     {activeTenants.map(tenant => {
-                      const pending = tenant.total_rent - tenant.paid_rent;
+                      const pending = Math.max(0, tenant.total_rent - tenant.paid_rent);
                       return (
                         <div key={tenant.id} className="p-4 flex justify-between items-center">
-                          <div><p className="font-bold text-zinc-900 text-sm">{tenant.name}</p><p className="text-xs text-zinc-500">Room {tenant.room_number}</p></div>
+                          <div><p className="font-bold text-zinc-900 text-sm">{tenant.name} <span className="text-[10px] font-bold text-zinc-400">{tenant.tenant_code || formatTenantCode(tenant.id)}</span></p><p className="text-xs text-zinc-500">Room {tenant.room_number}</p></div>
                           <div className="text-right">
                             <p className={`font-bold text-sm ${pending > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>{pending > 0 ? `₹${pending} Pending` : 'Fully Paid'}</p>
                             <p className="text-[10px] text-zinc-500">Billed: ₹{tenant.total_rent} | Paid: ₹{tenant.paid_rent}</p>
@@ -2037,7 +2583,8 @@
                   </div>
                 </div>
               </div>
-            );
+              );
+            })();
 
           case 'alerts':
             return (
@@ -2081,11 +2628,19 @@
             );
 
           case 'add':
-            return (
+            return (() => {
+              const dupIdMatch = (formData.id_proof || '').trim().length >= 4
+                ? tenants.find(t => t.id !== formData.id && (t.id_proof || '').trim().toLowerCase() === (formData.id_proof || '').trim().toLowerCase())
+                : null;
+              const prorataEst = calcProrataRent(formData.monthly_rent, formData.joining_date);
+              return (
               <div key="add" className="space-y-6 anim-fadeInUp">
                 <div className="flex items-center gap-3">
                   <button onClick={() => { resetTenantForm(); goBack(); }} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
-                  <h2 className="text-xl font-bold">{formData.id ? 'Edit Tenant' : 'New Tenant'}</h2>
+                  <div>
+                    <h2 className="text-xl font-bold">{formData.id ? 'Edit Tenant' : 'New Tenant'}</h2>
+                    {formData.id && <p className="text-[11px] font-bold text-rose-600">{formData.tenant_code || formatTenantCode(formData.id)}</p>}
+                  </div>
                 </div>
                 <form onSubmit={handleAddTenant} className="space-y-4">
                   <div className="space-y-4 bg-white p-6 rounded-3xl shadow-sm border border-zinc-100">
@@ -2095,11 +2650,33 @@
                     </div>
                     <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Phone</label><input required type="tel" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none" value={formData.phone} onChange={e => setFormData({...formData, phone: e.target.value})} /></div>
-                      <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Joining Date</label><input required type="date" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none" value={formData.joining_date} onChange={e => setFormData({...formData, joining_date: e.target.value})} /></div>
+                      <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Joining Date</label><input required type="date" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={formData.joining_date} onChange={e => setFormData({...formData, joining_date: e.target.value})} /></div>
                     </div>
                     <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Emergency Contact No.</label><input type="tel" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none" value={formData.emergency_contact} onChange={e => setFormData({...formData, emergency_contact: e.target.value})} /></div>
-                    <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Address</label><textarea required className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none min-h-[80px]" value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} /></div>
-                    <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Govt ID Proof</label><input required type="text" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none" value={formData.id_proof} onChange={e => setFormData({...formData, id_proof: e.target.value})} /></div>
+                    <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Address</label><textarea required className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none min-h-[70px]" value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} /></div>
+                    <div className="grid grid-cols-5 gap-2">
+                      <div className="col-span-2 space-y-1">
+                        <label className="text-xs font-bold text-zinc-500 uppercase ml-1">ID Type</label>
+                        <select className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-2.5 focus:ring-2 focus:ring-rose-500 outline-none text-xs font-semibold" value={formData.id_type || 'Aadhaar'} onChange={e => setFormData({...formData, id_type: e.target.value})}>
+                          <option value="Aadhaar">Aadhaar</option>
+                          <option value="PAN">PAN</option>
+                          <option value="College ID">College ID</option>
+                          <option value="Driving License">License</option>
+                          <option value="Passport">Passport</option>
+                          <option value="Other">Other</option>
+                        </select>
+                      </div>
+                      <div className="col-span-3 space-y-1">
+                        <label className="text-xs font-bold text-zinc-500 uppercase ml-1">ID Number</label>
+                        <input required type="text" placeholder="Enter unique ID no." className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-3 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={formData.id_proof} onChange={e => setFormData({...formData, id_proof: e.target.value})} />
+                      </div>
+                    </div>
+                    {dupIdMatch && (
+                      <p className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 flex items-center gap-1.5">
+                        <Icon name="alert-circle" className="w-4 h-4 shrink-0" />
+                        ID already used by {dupIdMatch.name} ({dupIdMatch.tenant_code || formatTenantCode(dupIdMatch.id)} • {dupIdMatch.status === 'active' ? 'Active' : 'Left'})
+                      </p>
+                    )}
                     <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Room</label>
                         <select required className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none" value={formData.room_number} onChange={e => setFormData({...formData, room_number: e.target.value, bed_number: getFirstAvailableBed(e.target.value, formData.id)})}>
@@ -2113,15 +2690,45 @@
                         </select>
                       </div>
                     </div>
+                    <div className="space-y-1">
+                      <label className="text-xs font-bold text-zinc-500 uppercase ml-1">Billing Cycle</label>
+                      <select className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none text-sm font-medium" value={formData.billing_cycle || 'calendar'} onChange={e => setFormData({...formData, billing_cycle: e.target.value})}>
+                        <option value="calendar">Calendar Month (1st–end, pro-rata 1st mo)</option>
+                        <option value="joining">Joining-Date Cycle (e.g., 18th–17th)</option>
+                      </select>
+                    </div>
                     <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Monthly Rent (₹)</label>
-                        <input required type="number" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={formData.monthly_rent} onChange={e => {
-                          const val = parseFloat(e.target.value);
-                          setFormData({...formData, monthly_rent: val, ...(!formData.id ? { total_rent: val } : {})});
+                        <input required type="number" min="0" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={formData.monthly_rent} onChange={e => {
+                          const val = parseFloat(e.target.value) || 0;
+                          setFormData({...formData, monthly_rent: val, ...(!formData.id ? { first_month_rent: val, total_rent: val } : {})});
                         }} />
                       </div>
-                      {formData.id && <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Total Billed (₹)</label><input required type="number" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={formData.total_rent} onChange={e => setFormData({...formData, total_rent: parseFloat(e.target.value)})} /></div>}
+                      <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Deposit / Adv (₹)</label>
+                        <input type="number" min="0" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={formData.security_deposit ?? 0} onChange={e => setFormData({...formData, security_deposit: parseFloat(e.target.value) || 0})} />
+                      </div>
                     </div>
+                    {!formData.id ? (
+                      <div className="bg-rose-50/60 border border-rose-100 rounded-2xl p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[11px] font-bold text-rose-700 uppercase">First Month Rent (₹)</label>
+                          <button type="button" onClick={() => setFormData({...formData, first_month_rent: prorataEst, total_rent: prorataEst})}
+                            className="text-[10px] font-bold bg-rose-600 text-white px-2.5 py-1 rounded-full active:scale-95 transition-transform">
+                            Auto Pro-rata: ₹{prorataEst.toLocaleString()}
+                          </button>
+                        </div>
+                        <input required type="number" min="0" className="w-full bg-white border border-rose-200 rounded-xl py-2.5 px-3 focus:ring-2 focus:ring-rose-500 outline-none text-sm font-bold text-zinc-900" value={formData.first_month_rent ?? formData.monthly_rent} onChange={e => {
+                          const val = parseFloat(e.target.value) || 0;
+                          setFormData({...formData, first_month_rent: val, total_rent: val});
+                        }} />
+                        <p className="text-[10px] text-rose-600">Joined mid-month? Tap Auto Pro-rata or enter the agreed partial first-month amount.</p>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-4">
+                        <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Total Billed (₹)</label><input required type="number" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none text-sm" value={formData.total_rent} onChange={e => setFormData({...formData, total_rent: parseFloat(e.target.value) || 0})} /></div>
+                        <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Planned Left Date</label><input type="date" className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-3 focus:ring-2 focus:ring-rose-500 outline-none text-xs" value={formData.notice_date || ''} onChange={e => setFormData({...formData, notice_date: e.target.value})} /></div>
+                      </div>
+                    )}
                     <div className="space-y-1"><label className="text-xs font-bold text-zinc-500 uppercase ml-1">Additional Notes</label><textarea className="w-full bg-zinc-50 border-none rounded-2xl py-3 px-4 focus:ring-2 focus:ring-rose-500 outline-none min-h-[60px]" value={formData.notes} onChange={e => setFormData({...formData, notes: e.target.value})} /></div>
                   </div>
                   <button type="submit" disabled={availableBeds.length === 0 || submitting} className="w-full bg-rose-600 text-white py-4 rounded-2xl font-bold shadow-lg shadow-rose-200 active:scale-95 transition-transform disabled:opacity-50 disabled:active:scale-100 flex items-center justify-center gap-2">
@@ -2130,7 +2737,8 @@
                   </button>
                 </form>
               </div>
-            );
+              );
+            })();
 
           case 'settings':
             return (
@@ -2214,64 +2822,179 @@
             );
 
           case 'history':
-            return (
+            return (() => {
+              const now = new Date();
+              const hMonths = [];
+              for (let i = 0; i < 12; i++) {
+                const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+                hMonths.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+              }
+              const lq = logSearch.trim().toLowerCase();
+              const logs = DB.getLogs(logFilter, logMonth).filter(l =>
+                !lq ||
+                (l.tenant_name || '').toLowerCase().includes(lq) ||
+                (l.tenant_code || '').toLowerCase().includes(lq) ||
+                (l.summary || '').toLowerCase().includes(lq) ||
+                (l.details || '').toLowerCase().includes(lq)
+              );
+              const inactiveTenants = tenants.filter(t => t.status === 'inactive')
+                .filter(t => !lq || t.name.toLowerCase().includes(lq) || (t.tenant_code || formatTenantCode(t.id)).toLowerCase().includes(lq) || (t.phone || '').includes(lq))
+                .sort((a, b) => (b.checkout_date || '').localeCompare(a.checkout_date || ''));
+              const logMeta = {
+                join: { label: 'Joined', bg: 'bg-emerald-50', text: 'text-emerald-700', dot: 'bg-emerald-500' },
+                payment: { label: 'Payment', bg: 'bg-blue-50', text: 'text-blue-700', dot: 'bg-blue-500' },
+                refund: { label: 'Refund', bg: 'bg-amber-50', text: 'text-amber-700', dot: 'bg-amber-500' },
+                checkout: { label: 'Left', bg: 'bg-rose-50', text: 'text-rose-700', dot: 'bg-rose-500' },
+                move: { label: 'Moved', bg: 'bg-purple-50', text: 'text-purple-700', dot: 'bg-purple-500' },
+              };
+              return (
               <div key="history" className="space-y-4 anim-fadeInRight">
-                <div className="flex items-center gap-3 mb-4">
+                <div className="flex items-center gap-3 mb-2">
                   <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
-                  <h2 className="text-xl font-bold">Checkout History</h2>
+                  <h2 className="text-xl font-bold">History &amp; Logs</h2>
                 </div>
-                {(() => {
-                  const inactiveTenants = tenants.filter(t => t.status === 'inactive').sort((a, b) => (b.checkout_date || '').localeCompare(a.checkout_date || ''));
-                  return inactiveTenants.length === 0 ? (
-                    <div className="py-16 text-center"><Icon name="user-minus" className="w-12 h-12 text-zinc-300 mx-auto mb-3" /><p className="text-zinc-500 font-medium">No checkout history</p><p className="text-zinc-400 text-xs mt-1">Checked-out tenants will appear here</p></div>
+
+                <div className="bg-zinc-200/70 p-1 rounded-2xl grid grid-cols-2 gap-1">
+                  <button onClick={() => setHistoryTab('logs')} className={`py-2 rounded-xl text-xs font-bold transition-all ${historyTab === 'logs' ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-500'}`}>Activity Log</button>
+                  <button onClick={() => setHistoryTab('tenants')} className={`py-2 rounded-xl text-xs font-bold transition-all ${historyTab === 'tenants' ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-500'}`}>Past Tenants ({tenants.filter(t => t.status === 'inactive').length})</button>
+                </div>
+
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Icon name="search" className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 w-4 h-4" />
+                    <input type="text" placeholder="Search name or SSB ID..." value={logSearch} onChange={e => setLogSearch(e.target.value)}
+                      className="w-full bg-white border border-zinc-200 rounded-2xl py-2.5 pl-10 pr-3 text-xs focus:outline-none focus:ring-2 focus:ring-rose-500" />
+                  </div>
+                  {historyTab === 'logs' && (
+                    <select value={logMonth} onChange={e => setLogMonth(e.target.value)}
+                      className="bg-white border border-zinc-200 rounded-2xl px-2.5 text-xs font-bold text-zinc-700 outline-none">
+                      <option value="">All Months</option>
+                      {hMonths.map(m => <option key={m} value={m}>{formatMonth(m)}</option>)}
+                    </select>
+                  )}
+                </div>
+
+                {historyTab === 'logs' ? (
+                  <>
+                    <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                      {[['all','All'],['join','Joined'],['payment','Payments'],['refund','Refunds'],['checkout','Left'],['move','Moves']].map(([k, lbl]) => (
+                        <button key={k} onClick={() => setLogFilter(k)}
+                          className={`px-3 py-1.5 rounded-full text-[11px] font-bold shrink-0 transition-colors ${logFilter === k ? 'bg-rose-600 text-white' : 'bg-white border border-zinc-200 text-zinc-600'}`}>
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                    {logs.length === 0 ? (
+                      <div className="py-14 text-center"><Icon name="history" className="w-12 h-12 text-zinc-300 mx-auto mb-3" /><p className="text-zinc-500 font-medium text-sm">No activity logs found</p><p className="text-zinc-400 text-xs mt-1">Joins, payments, room moves, refunds, and checkouts appear here</p></div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {logs.map(log => {
+                          const meta = logMeta[log.type] || { label: log.type, bg: 'bg-zinc-100', text: 'text-zinc-700', dot: 'bg-zinc-400' };
+                          return (
+                            <div key={log.id} className="bg-white p-3.5 rounded-2xl border border-zinc-100 shadow-sm flex items-start gap-3">
+                              <span className={`w-2.5 h-2.5 rounded-full mt-1.5 shrink-0 ${meta.dot}`} />
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
+                                  <span className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full ${meta.bg} ${meta.text}`}>{meta.label}</span>
+                                  <span className="text-xs font-extrabold text-zinc-900 truncate">{log.tenant_name}</span>
+                                  {log.tenant_code && <span className="text-[10px] font-bold text-zinc-400">{log.tenant_code}</span>}
+                                </div>
+                                <p className="text-xs font-semibold text-zinc-700">{log.summary}</p>
+                                {log.details && <p className="text-[10px] text-zinc-500 mt-0.5">{log.details}</p>}
+                              </div>
+                              <span className="text-[10px] font-semibold text-zinc-400 shrink-0">{log.date}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  inactiveTenants.length === 0 ? (
+                    <div className="py-16 text-center"><Icon name="user-minus" className="w-12 h-12 text-zinc-300 mx-auto mb-3" /><p className="text-zinc-500 font-medium">No past tenants yet</p><p className="text-zinc-400 text-xs mt-1">Checked-out tenants will appear here</p></div>
                   ) : (
                     <div className="space-y-3">
                       {inactiveTenants.map(t => {
                         const outstanding = Math.max(0, t.total_rent - t.paid_rent);
+                        const code = t.tenant_code || formatTenantCode(t.id);
+                        const tRefTotal = DB.getTenantRefunds(t.id).reduce((s, r) => s + r.amount, 0);
                         return (
                           <div key={t.id} onClick={() => { setHistoryTenant(t); setHistoryPayments(DB.getPayments(t.id)); setView('history_detail'); }} className="bg-white p-4 rounded-3xl border border-zinc-100 shadow-sm active:scale-[0.98] transition-transform cursor-pointer">
                             <div className="flex justify-between items-start mb-2">
                               <div>
-                                <h4 className="font-bold text-zinc-900 text-base">{t.name}</h4>
-                                <p className="text-zinc-500 text-xs mt-1">Was in Room {t.checkout_room || '?'}, Bed {t.checkout_bed || '?'}</p>
+                                <div className="flex items-center gap-2">
+                                  <h4 className="font-bold text-zinc-900 text-base">{t.name}</h4>
+                                  <span className="text-[10px] font-bold bg-zinc-100 text-zinc-600 px-2 py-0.5 rounded-full">{code}</span>
+                                </div>
+                                <p className="text-zinc-500 text-xs mt-1">Was in Room {t.checkout_room || '?'}, Bed {t.checkout_bed || '?'}{t.checkout_reason ? ` • ${t.checkout_reason}` : ''}</p>
                               </div>
                               <span className={`px-2 py-1 rounded-full text-[10px] font-bold uppercase ${outstanding > 0 ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>{outstanding > 0 ? `₹${outstanding} Due` : 'Cleared'}</span>
                             </div>
-                            <div className="flex items-center gap-3 text-xs text-zinc-400 mt-2">
-                              <span>{t.joining_date} → {t.checkout_date || '?'}</span>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-500 mt-2">
+                              <span className="font-semibold text-zinc-600">{t.joining_date} → {t.checkout_date || '?'}</span>
                               <span>Paid: ₹{t.paid_rent}/{t.total_rent}</span>
+                              {tRefTotal > 0 && <span className="text-amber-700 font-semibold">Refunded: ₹{tRefTotal.toLocaleString()}</span>}
                             </div>
                           </div>
                         );
                       })}
                     </div>
-                  );
-                })()}
+                  )
+                )}
               </div>
-            );
+              );
+            })();
 
           case 'history_detail':
             if (!historyTenant) return null;
-            return (
+            return (() => {
+              const hCode = historyTenant.tenant_code || formatTenantCode(historyTenant.id);
+              const hRefunds = DB.getTenantRefunds(historyTenant.id);
+              const hLogs = DB.getTenantLogs(historyTenant.id);
+              return (
               <div key="history_detail" className="space-y-4 anim-fadeInRight">
                 <div className="flex items-center gap-3 mb-4">
                   <button onClick={goBack} className="p-2 bg-white rounded-full shadow-sm"><Icon name="arrow-left" className="w-5 h-5" /></button>
                   <h2 className="text-xl font-bold">Past Tenant</h2>
                 </div>
                 <div className="bg-white p-5 rounded-3xl border border-zinc-100 shadow-sm space-y-3">
-                  <h3 className="text-2xl font-bold text-zinc-900">{historyTenant.name}</h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-2xl font-bold text-zinc-900">{historyTenant.name}</h3>
+                    <span className="text-xs font-extrabold bg-zinc-100 text-zinc-700 px-2.5 py-1 rounded-full shrink-0">{hCode}</span>
+                  </div>
                   <div className="grid grid-cols-2 gap-3 text-sm">
                     <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Phone</p><p className="text-zinc-700">{historyTenant.phone}</p></div>
                     <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Room Was</p><p className="text-zinc-700">Room {historyTenant.checkout_room || '?'}, Bed {historyTenant.checkout_bed || '?'}</p></div>
+                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">{historyTenant.id_type || 'Govt ID'}</p><p className="text-zinc-700 break-all">{historyTenant.id_proof || '—'}</p></div>
+                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Deposit Held</p><p className="text-indigo-600 font-bold">₹{(historyTenant.security_deposit || 0).toLocaleString()}</p></div>
                     <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Joined</p><p className="text-zinc-700">{historyTenant.joining_date}</p></div>
-                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Checked Out</p><p className="text-zinc-700">{historyTenant.checkout_date || 'N/A'}</p></div>
+                    <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Left Date</p><p className="text-rose-600 font-bold">{historyTenant.checkout_date || 'N/A'}</p></div>
                     <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Total Billed</p><p className="text-zinc-700">₹{historyTenant.total_rent}</p></div>
                     <div><p className="text-[10px] font-bold text-zinc-400 uppercase">Total Paid</p><p className="text-zinc-700">₹{historyTenant.paid_rent}</p></div>
                   </div>
+                  {historyTenant.checkout_reason && (
+                    <div className="bg-zinc-50 rounded-xl p-3 text-xs text-zinc-700"><b>Reason:</b> {historyTenant.checkout_reason}{historyTenant.checkout_notes ? ` — ${historyTenant.checkout_notes}` : ''}</div>
+                  )}
                   {historyTenant.total_rent - historyTenant.paid_rent > 0 && <p className="text-rose-600 font-bold text-sm bg-rose-50 p-3 rounded-xl text-center">Outstanding: ₹{(historyTenant.total_rent - historyTenant.paid_rent).toLocaleString()}</p>}
                 </div>
+                {hRefunds.length > 0 && (
+                  <div className="bg-white p-5 rounded-3xl border border-zinc-100 shadow-sm">
+                    <h4 className="font-bold text-zinc-900 mb-3 flex items-center gap-2"><Icon name="rotate-ccw" className="w-4 h-4 text-amber-600" /> Refunds Paid</h4>
+                    <div className="space-y-2">
+                      {hRefunds.map(r => (
+                        <div key={r.id} className="bg-amber-50 p-3 rounded-xl border border-amber-100">
+                          <div className="flex justify-between items-center">
+                            <p className="font-bold text-sm text-amber-900">₹{r.amount.toLocaleString()} ({r.method.toUpperCase()})</p>
+                            <span className="text-[10px] text-amber-700">{r.date}</span>
+                          </div>
+                          <p className="text-[10px] text-amber-700">{r.reason} • Rent: ₹{r.rent_refund_amount.toLocaleString()}, Deposit: ₹{r.deposit_refund_amount.toLocaleString()}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="bg-white p-5 rounded-3xl border border-zinc-100 shadow-sm">
-                  <h4 className="font-bold text-zinc-900 mb-3 flex items-center gap-2"><Icon name="history" className="w-4 h-4" /> Payment History</h4>
+                  <h4 className="font-bold text-zinc-900 mb-3 flex items-center gap-2"><Icon name="credit-card" className="w-4 h-4 text-emerald-600" /> Payment History</h4>
                   {historyPayments.length === 0 ? (
                     <p className="text-sm text-zinc-500 text-center py-4">No payments recorded</p>
                   ) : (
@@ -2280,15 +3003,36 @@
                         <div key={p.id} className="bg-zinc-50 p-3 rounded-xl border border-zinc-100 flex justify-between items-center">
                           <div>
                             <p className="font-bold text-sm text-zinc-800">₹{p.amount.toLocaleString()}</p>
-                            <p className="text-[10px] text-zinc-500">{p.rent_month ? formatMonth(p.rent_month) : 'No month'} • {p.method} • {p.date}</p>
+                            <p className="text-[10px] text-zinc-500">{p.rent_month ? formatMonth(p.rent_month) : 'No month'} • {p.method} • Paid {p.date}</p>
                           </div>
                         </div>
                       ))}
                     </div>
                   )}
                 </div>
+                {hLogs.length > 0 && (
+                  <div className="bg-white p-5 rounded-3xl border border-zinc-100 shadow-sm">
+                    <h4 className="font-bold text-zinc-900 mb-3 flex items-center gap-2"><Icon name="history" className="w-4 h-4 text-indigo-500" /> Complete Timeline</h4>
+                    <div className="space-y-2">
+                      {hLogs.map(log => {
+                        const dot = log.type === 'join' ? 'bg-emerald-500' : log.type === 'payment' ? 'bg-blue-500' : log.type === 'refund' ? 'bg-amber-500' : log.type === 'move' ? 'bg-purple-500' : 'bg-rose-500';
+                        return (
+                          <div key={log.id} className="flex gap-2.5 items-start py-1.5 border-b border-zinc-50 last:border-0">
+                            <span className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${dot}`} />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-bold text-zinc-800">{log.summary}</p>
+                              {log.details && <p className="text-[10px] text-zinc-500">{log.details}</p>}
+                            </div>
+                            <span className="text-[10px] text-zinc-400 shrink-0">{log.date}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
-            );
+              );
+            })();
 
           case 'chat':
             return (
@@ -2357,12 +3101,12 @@
             <div className="flex justify-between items-center">
               <h1 className="text-lg font-extrabold tracking-tight text-zinc-900">{hostelConfig.name}</h1>
               <div className="flex items-center gap-2">
-                <button onClick={() => setView('chat')} className="bg-white p-2.5 rounded-2xl shadow-sm border border-zinc-100 text-rose-600 active:scale-90 transition-transform">
+                <button onClick={() => setView('chat')} aria-label="Hostel Assistant" className="bg-white p-2.5 rounded-2xl shadow-sm border border-zinc-100 text-rose-600 active:scale-90 transition-transform">
                   <Icon name="message-circle" className="w-4 h-4" />
                 </button>
-                <div className="bg-white p-2.5 rounded-2xl shadow-sm border border-zinc-100 text-rose-600">
-                  <Icon name="bed" className="w-4 h-4" />
-                </div>
+                <button onClick={() => setView('settings')} aria-label="Settings" className={`p-2.5 rounded-2xl shadow-sm border active:scale-90 transition-transform ${view === 'settings' ? 'bg-rose-600 border-rose-600 text-white' : 'bg-white border-zinc-100 text-zinc-600'}`}>
+                  <Icon name="settings" className="w-4 h-4" />
+                </button>
               </div>
             </div>
           </header>
@@ -2448,6 +3192,148 @@
                   </div>
                   <button type="submit" disabled={submitting} className="w-full bg-rose-600 text-white py-4 rounded-2xl font-bold shadow-lg shadow-rose-200 active:scale-95 transition-transform mt-2 disabled:opacity-50 disabled:active:scale-100 flex items-center justify-center gap-2">
                     {submitting && <Icon name="loader" className="w-5 h-5 anim-spin" />} Save Payment
+                  </button>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* Checkout Settlement Modal */}
+          {showCheckoutModal && selectedTenant && (() => {
+            const depHeld = parseFloat(selectedTenant.security_deposit) || 0;
+            const pendingDue = Math.max(0, (selectedTenant.total_rent || 0) - (selectedTenant.paid_rent || 0));
+            const unusedRef = Math.max(0, parseFloat(checkoutForm.unused_rent_refund) || 0);
+            const ded = Math.max(0, parseFloat(checkoutForm.deductions) || 0);
+            const net = (depHeld + unusedRef) - (pendingDue + ded);
+            const autoUnusedEst = calcUnusedRentRefund(selectedTenant.monthly_rent, checkoutForm.checkout_date);
+            return (
+              <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/45 backdrop-blur-sm p-4">
+                <div className="bg-white w-full max-w-sm rounded-3xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto anim-scaleIn">
+                  <div className="flex justify-between items-center mb-4">
+                    <div>
+                      <h3 className="text-xl font-bold">Check Out Tenant</h3>
+                      <p className="text-xs text-zinc-500">{selectedTenant.name} • {selectedTenant.tenant_code || formatTenantCode(selectedTenant.id)}</p>
+                    </div>
+                    <button onClick={() => setShowCheckoutModal(false)} className="p-2 bg-zinc-100 rounded-full"><Icon name="x" className="w-5 h-5" /></button>
+                  </div>
+                  <form onSubmit={handleCheckoutSubmit} className="space-y-3">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Actual Left Date</label>
+                        <input required type="date" className="w-full bg-zinc-50 rounded-xl py-2.5 px-2.5 text-xs font-semibold outline-none focus:ring-2 focus:ring-rose-500"
+                          value={checkoutForm.checkout_date} onChange={e => setCheckoutForm({...checkoutForm, checkout_date: e.target.value})} />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Reason</label>
+                        <select className="w-full bg-zinc-50 rounded-xl py-2.5 px-2.5 text-xs font-semibold outline-none focus:ring-2 focus:ring-rose-500"
+                          value={checkoutForm.checkout_reason} onChange={e => setCheckoutForm({...checkoutForm, checkout_reason: e.target.value})}>
+                          <option>Completed Studies</option>
+                          <option>Job / Relocation</option>
+                          <option>Personal Reason</option>
+                          <option>Hostel Shift</option>
+                          <option>Other</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="bg-zinc-50 rounded-2xl p-3 space-y-2 text-xs">
+                      <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider">Final Settlement</p>
+                      <div className="flex justify-between"><span className="text-zinc-600">Deposit / Advance Held</span><span className="font-bold text-indigo-600">+₹{depHeld.toLocaleString()}</span></div>
+                      <div className="flex justify-between"><span className="text-zinc-600">Pending Rent Due</span><span className="font-bold text-rose-600">−₹{pendingDue.toLocaleString()}</span></div>
+                      <div className="pt-2 border-t border-zinc-200 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[10px] font-bold text-zinc-500 uppercase">Unused Rent Refund (₹)</label>
+                          <button type="button" onClick={() => setCheckoutForm({...checkoutForm, unused_rent_refund: autoUnusedEst})}
+                            className="text-[9px] font-bold bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-full">
+                            Est: ₹{autoUnusedEst.toLocaleString()}
+                          </button>
+                        </div>
+                        <input type="number" min="0" className="w-full bg-white border border-zinc-200 rounded-xl py-2 px-3 text-sm font-bold outline-none focus:ring-2 focus:ring-rose-500"
+                          value={checkoutForm.unused_rent_refund} onChange={e => setCheckoutForm({...checkoutForm, unused_rent_refund: e.target.value})} />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-zinc-500 uppercase">Deductions (damage/bill) (₹)</label>
+                        <input type="number" min="0" className="w-full bg-white border border-zinc-200 rounded-xl py-2 px-3 text-sm font-bold outline-none focus:ring-2 focus:ring-rose-500"
+                          value={checkoutForm.deductions} onChange={e => setCheckoutForm({...checkoutForm, deductions: e.target.value})} />
+                      </div>
+                    </div>
+                    <div className={`p-3 rounded-2xl border text-center ${net > 0 ? 'bg-emerald-50 border-emerald-200' : net < 0 ? 'bg-rose-50 border-rose-200' : 'bg-zinc-50 border-zinc-200'}`}>
+                      <p className={`text-[10px] font-bold uppercase ${net > 0 ? 'text-emerald-700' : net < 0 ? 'text-rose-700' : 'text-zinc-600'}`}>
+                        {net > 0 ? 'Net Refund to Return' : net < 0 ? 'Still Due from Tenant' : 'Fully Settled'}
+                      </p>
+                      <p className={`text-xl font-extrabold ${net > 0 ? 'text-emerald-800' : net < 0 ? 'text-rose-800' : 'text-zinc-800'}`}>₹{Math.abs(net).toLocaleString()}</p>
+                    </div>
+                    {net > 0 && (
+                      <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 space-y-2">
+                        <label className="flex items-center gap-2 text-xs font-bold text-amber-900">
+                          <input type="checkbox" checked={checkoutForm.record_refund} onChange={e => setCheckoutForm({...checkoutForm, record_refund: e.target.checked})} className="w-4 h-4 accent-rose-600" />
+                          Record refund payout now
+                        </label>
+                        {checkoutForm.record_refund && (
+                          <select className="w-full bg-white border border-amber-200 rounded-xl py-2 px-3 text-xs font-bold outline-none"
+                            value={checkoutForm.refund_method} onChange={e => setCheckoutForm({...checkoutForm, refund_method: e.target.value})}>
+                            <option value="cash">Cash</option><option value="upi">UPI</option><option value="bank">Bank Transfer</option>
+                          </select>
+                        )}
+                      </div>
+                    )}
+                    <input type="text" placeholder="Checkout notes (optional)" className="w-full bg-zinc-50 rounded-xl py-2.5 px-3 text-xs outline-none focus:ring-2 focus:ring-rose-500"
+                      value={checkoutForm.checkout_notes} onChange={e => setCheckoutForm({...checkoutForm, checkout_notes: e.target.value})} />
+                    <button type="submit" disabled={submitting} className="w-full bg-rose-600 text-white py-3.5 rounded-2xl font-bold shadow-lg shadow-rose-200 active:scale-95 transition-transform disabled:opacity-50">
+                      Confirm Check Out
+                    </button>
+                  </form>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Mid-Stay Refund Modal */}
+          {showRefundModal && selectedTenant && (
+            <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/45 backdrop-blur-sm p-4">
+              <div className="bg-white w-full max-w-sm rounded-3xl p-6 shadow-2xl anim-scaleIn">
+                <div className="flex justify-between items-center mb-4">
+                  <div>
+                    <h3 className="text-xl font-bold">Return / Refund Money</h3>
+                    <p className="text-xs text-zinc-500">{selectedTenant.name} • {selectedTenant.tenant_code || formatTenantCode(selectedTenant.id)}</p>
+                  </div>
+                  <button onClick={() => setShowRefundModal(false)} className="p-2 bg-zinc-100 rounded-full"><Icon name="x" className="w-5 h-5" /></button>
+                </div>
+                <form onSubmit={handleRefundSubmit} className="space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">From Rent Paid (₹)</label>
+                      <input type="number" min="0" placeholder="0" className="w-full bg-zinc-50 rounded-xl py-2.5 px-3 text-sm font-bold outline-none focus:ring-2 focus:ring-rose-500"
+                        value={refundForm.rent_refund_amount} onChange={e => setRefundForm({...refundForm, rent_refund_amount: e.target.value})} />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">From Deposit (₹)</label>
+                      <input type="number" min="0" placeholder="0" className="w-full bg-zinc-50 rounded-xl py-2.5 px-3 text-sm font-bold outline-none focus:ring-2 focus:ring-rose-500"
+                        value={refundForm.deposit_refund_amount} onChange={e => setRefundForm({...refundForm, deposit_refund_amount: e.target.value})} />
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-zinc-500 bg-zinc-50 rounded-xl px-3 py-2">
+                    <b>Rent refund</b> is deducted from that month's cash Profit/Loss. <b>Deposit refund</b> is tracked separately.
+                  </p>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Refund Date</label>
+                      <input required type="date" className="w-full bg-zinc-50 rounded-xl py-2.5 px-2.5 text-xs outline-none focus:ring-2 focus:ring-rose-500"
+                        value={refundForm.date} onChange={e => setRefundForm({...refundForm, date: e.target.value})} />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-zinc-500 uppercase ml-1">Method</label>
+                      <select className="w-full bg-zinc-50 rounded-xl py-2.5 px-3 text-xs font-bold outline-none"
+                        value={refundForm.method} onChange={e => setRefundForm({...refundForm, method: e.target.value})}>
+                        <option value="cash">Cash</option><option value="upi">UPI</option><option value="bank">Bank</option>
+                      </select>
+                    </div>
+                  </div>
+                  <input type="text" placeholder="Reason (e.g. Left early, excess paid)" className="w-full bg-zinc-50 rounded-xl py-2.5 px-3 text-xs outline-none focus:ring-2 focus:ring-rose-500"
+                    value={refundForm.reason} onChange={e => setRefundForm({...refundForm, reason: e.target.value})} />
+                  <input type="text" placeholder="Notes (optional)" className="w-full bg-zinc-50 rounded-xl py-2.5 px-3 text-xs outline-none focus:ring-2 focus:ring-rose-500"
+                    value={refundForm.notes} onChange={e => setRefundForm({...refundForm, notes: e.target.value})} />
+                  <button type="submit" disabled={submitting} className="w-full bg-amber-600 text-white py-3.5 rounded-2xl font-bold shadow-lg active:scale-95 transition-transform disabled:opacity-50">
+                    Save Refund
                   </button>
                 </form>
               </div>
@@ -2547,8 +3433,8 @@
               <button onClick={() => setView('tenants')} className={`flex flex-col items-center gap-1 transition-all min-w-[3.5rem] ${view === 'tenants' ? 'text-rose-600 scale-105' : 'text-zinc-400 hover:text-zinc-600'}`}>
                 <Icon name="users" className="w-6 h-6" /><span className="text-[10px] font-semibold">Tenants</span>
               </button>
-              <button onClick={() => setView('settings')} className={`flex flex-col items-center gap-1 transition-all min-w-[3.5rem] ${view === 'settings' || view === 'history' || view === 'history_detail' ? 'text-rose-600 scale-105' : 'text-zinc-400 hover:text-zinc-600'}`}>
-                <Icon name="settings" className="w-6 h-6" /><span className="text-[10px] font-semibold">Settings</span>
+              <button onClick={() => setView('history')} className={`flex flex-col items-center gap-1 transition-all min-w-[3.5rem] ${view === 'history' || view === 'history_detail' ? 'text-rose-600 scale-105' : 'text-zinc-400 hover:text-zinc-600'}`}>
+                <Icon name="history" className="w-6 h-6" /><span className="text-[10px] font-semibold">History</span>
               </button>
             </nav>
           </div>
